@@ -16,7 +16,7 @@
 - CLI `dsh-todo`：`init/list/show/add/edit/done/undo/remove/sync/project/watch/demo`，支持 `--file`、`DSH_OBSIDIAN_TODO_FILE`、`--json` 和人类可读输出。
 - DSH Host 半：Cordis bundle 插件，经 `ctx.webServer.register` 注册同源 `/dsh-obsidian-todo` 路由；使用 DSH 0.3 的 `auth: 'required'` 路由准入，不重复实现鉴权。
 - DSH Client 半：`sidebar.right.pane.tab` 右侧栏待办面板与 `sidebar.footer.action` 全局入口；TSX 源码、主题 token CSS、构建产物 `lib/client.js`。
-- 测试：核心解析/序列化、文档操作、路径与日期、投影、文件并发/冲突/原子写失败/备份链/watch、CLI 集成、Host HTTP、构建产物加载共 78 条 Node 内置测试。
+- 测试：核心解析/序列化、文档操作、路径与日期、投影、文件并发/冲突/原子写失败/备份链/watch、CLI 集成、Host HTTP、构建产物加载共 79 条 Node 内置测试。
 - 文档：README、架构、数据格式、DSH 插件说明、ADR、日记集成、贡献指南、安全说明、CI（Ubuntu + Windows × Node 22 + 24）。
 
 ### Verification status
@@ -24,6 +24,11 @@
 - 核心库、CLI、Host HTTP 适配器和客户端 bundle 构建：已在本机实际运行测试。
 - **未在 live DSH profile 装载验证**：本版本未修改真实 profile，未重启 DSH，也没有真实右侧栏截图。DSH 侧依据本机 0.3.0-rc.5 安装包中的公开扩展接口实现，详见 [docs/dsh-plugin.md](docs/dsh-plugin.md)。
 - 客户端组件已在本机 Chromium 的 mock 页面中用真实 bundle + Host API 做过自动化交互冒烟（添加、编辑、勾选、移除/撤销、ID 修复、浅/深主题预览），预览图见 [docs/assets](docs/assets/)；这不等同于 DSH 壳内验收。
+
+### Fixed
+
+- 关闭 `watchTodoFile` 后，不再把已经发出的轮询结果回调给调用方。
+- Windows 上并发读者短暂占用目标文件导致 `rename` 报 `EPERM/EBUSY/EACCES` 时按递增退避重试，持续失败仍保留原文件并清理临时文件。
 
 [Unreleased]: https://github.com/chenyumo33/dsh-obsidian-todo/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/chenyumo33/dsh-obsidian-todo/releases/tag/v0.1.0

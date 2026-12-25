@@ -143,7 +143,7 @@ export async function atomicWriteFile(
     await handle.close();
     handle = undefined;
     if (hooks && hooks.beforeRename) await hooks.beforeRename({ filePath: absolute, tempPath });
-    await fsImpl.rename(tempPath, absolute);
+    await renameWithTransientRetry(fsImpl, tempPath, absolute);
     renamed = true;
     // Durability of the directory entry is best-effort; Windows often refuses
     // opening a directory handle, which is fine after a successful rename.
@@ -163,6 +163,30 @@ export async function atomicWriteFile(
     if (handle) await handle.close().catch(() => {});
     if (!renamed) await fsImpl.unlink(tempPath).catch(() => {});
     throw isTodoError(error) ? error : toTodoError(error, ErrorCodes.IO_ERROR);
+  }
+}
+
+/**
+ * On Windows a concurrent reader (for example a watcher or Obsidian indexing)
+ * can briefly hold the destination and make MoveFileEx fail with EPERM/EBUSY/
+ * EACCES. Retrying the same rename with a short backoff avoids spurious write
+ * failures; a persistent failure still surfaces as IO_ERROR.
+ * @param {typeof fsp} fsImpl
+ * @param {string} tempPath
+ * @param {string} absolute
+ */
+async function renameWithTransientRetry(fsImpl, tempPath, absolute) {
+  const retryable = new Set(['EPERM', 'EBUSY', 'EACCES']);
+  const attempts = 8;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      await fsImpl.rename(tempPath, absolute);
+      return;
+    } catch (error) {
+      const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+      if (!retryable.has(code) || attempt === attempts - 1) throw error;
+      await sleep(15 * (attempt + 1));
+    }
   }
 }
 

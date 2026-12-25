@@ -19,6 +19,7 @@ import {
   updateTodoFile,
   watchTodoFile,
 } from '../src/index.js';
+import * as fsp from 'node:fs/promises';
 import { FIXED_NOW, cleanupDir, makeTempDir, waitFor } from './helpers.js';
 
 async function withTemp(t, prefix) {
@@ -269,6 +270,37 @@ test('failed rename leaves original intact, cleans temp/backup files and release
   // A later write is not blocked by a stale lock.
   const after = await addTodoFile(file, { title: '恢复后可写' });
   assert.equal(after.tasks.length, 1);
+});
+
+test('atomic write retries transient Windows-style rename sharing violations', async (t) => {
+  const dir = await withTemp(t, 'dsh-todo-rename-retry-');
+  const file = path.join(dir, '待办.md');
+  await initTodoFile(file);
+  let renameCalls = 0;
+  const flakyFs = new Proxy(fsp, {
+    get(target, property) {
+      if (property === 'rename') {
+        return async (...args) => {
+          renameCalls += 1;
+          if (renameCalls <= 2) {
+            const error = new Error('simulated sharing violation');
+            error.code = 'EPERM';
+            throw error;
+          }
+          return target.rename(...args);
+        };
+      }
+      const value = Reflect.get(target, property);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  const result = await addTodoFile(file, { title: '重试后写入' }, { fsImpl: flakyFs });
+  assert.equal(result.changed, true);
+  assert.equal(renameCalls, 3);
+  const snapshot = await readTodoFile(file);
+  assert.equal(snapshot.tasks.length, 1);
+  assert.equal(snapshot.tasks[0].title, '重试后写入');
+  assert.equal((await backupMdFiles(file)).length, 1);
 });
 
 test('invalid mutations do not write, back up, or change the revision', async (t) => {
