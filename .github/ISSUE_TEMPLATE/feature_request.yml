@@ -1,0 +1,25 @@
+name: Feature request
+description: 提出与 Obsidian 待办 / DSH 面板相关的改进
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你遇到的真实问题
+      description: 请勿包含真实待办内容或隐私路径
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的解决方式
+    validations:
+      required: true
+  - type: textarea
+    id: constraints
+    attributes:
+      label: 兼容性约束
+      description: 是否需要保持零依赖 Markdown、Obsidian Tasks 兼容或备份链语义
+    validations:
+      required: false
