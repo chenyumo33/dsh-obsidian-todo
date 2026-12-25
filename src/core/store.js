@@ -660,6 +660,9 @@ export function watchTodoFile(
     resolveReady = resolve;
   });
   const emit = (callback, payload) => {
+    // close() cannot cancel an already-running fs read; never deliver its
+    // result to callers after they have closed the watcher.
+    if (stopped) return;
     try {
       callback(payload);
     } catch {
