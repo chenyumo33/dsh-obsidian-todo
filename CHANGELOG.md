@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-26
+
+- 新增 `dsh-todo-sync-diary`（`src/cli/sync-diary.js`）：把总待办的今日/逾期任务投影进真实日记，默认 dry-run；`--write` 才写。写前按日记路径时间戳备份、CAS 防并发覆盖、原子写、写后读回校验；已有 marker 只替换标记区，无 marker 时可锚定 `## 今日待办` 标题下方插入。
+- 新增纯函数 `insertProjectionUnderHeading` 与 `syncDiaryProjection` 并从包根导出。
+- 新增 `tests/diary-sync.test.js` 6 条：插入位置/保留原文、dry-run 不改文件、写盘备份/幂等、改标题后替换不影响修改区、坏标记 fail-closed、路径校验；全套 **85/85**。
+- 真实日记首次接入：2026-12-26 日记 `## 今日待办` 已写入唯一投影区（维普任务 wikilink），迁移了两条总待办里的 literal 重复项；保留生活例行/自护 literal。
+- 晚间例行 prompt 增补第 7.1 步：plan 写盘成功后调用本工具刷新投影；模板与 `schedule.json` 已更新（激活需宿主重启）。
+
 ## [0.1.0] - 2026-12-26
 
 首个可运行、可测试的工程版本。

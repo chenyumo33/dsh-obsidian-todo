@@ -45,7 +45,7 @@
 |---|---|
 | 核心库 | 解析/序列化 Tasks 风格 Markdown；标题、缩进详情、计划/截止/完成日期、优先级、稳定 block id；归档；修复缺失/重复 ID；今日视图；纯函数投影 helper |
 | 存储层 | 只改目标块的字节级编辑；SHA-256 修订号 CAS；进程内队列 + 跨进程锁；临时文件 + fsync + rename 原子写；备份链逐步撤销；轮询 watch |
-| CLI | `init / list / show / add / edit / done / undo / remove / sync / project / watch / demo`；`--json` 与人类可读输出；任意 `--file` |
+| CLI | `init / list / show / add / edit / done / undo / remove / sync / project / watch / demo`；`--json` 与人类可读输出；任意 `--file`；另有 `dsh-todo-sync-diary` 安全投影到日记 |
 | DSH Host | Cordis bundle 插件；同源 `/dsh-obsidian-todo` HTTP 路由；经 DSH `WebServer` 的 `auth: 'required'` 准入；配置 `vaultPath` / `notePath` |
 | DSH Client | 右侧栏 `sidebar.right.pane.tab` 面板 + `sidebar.footer.action` 全局入口；快速添加、列表、展开编辑详情与日期/优先级、勾选、删除确认与撤销、同步状态、外部冲突恢复 |
 | 工程化 | Node 内置测试、TSX 类型检查、esbuild 客户端产物、GitHub Actions（Ubuntu/Windows × Node 22/24）、MIT、文档与 ADR |
@@ -102,7 +102,7 @@ node src/cli/index.js list --today --file notes/我的待办.md --date 2026-01-0
 node src/cli/index.js done <id> --file notes/我的待办.md
 ```
 
-`npm run check` 当前会运行 **79 条测试**（核心解析、块改写、ID/日期、今日视图、投影、文件并发/冲突/原子写失败/watch、CLI、Host HTTP、客户端产物）。
+`npm run check` 当前会运行 **85 条测试**（核心解析、块改写、ID/日期、今日视图、投影、日记同步、文件并发/冲突/原子写失败/watch、CLI、Host HTTP、客户端产物）。
 
 ## 接入 Obsidian
 
@@ -119,7 +119,7 @@ node src/cli/index.js done <id> --file notes/我的待办.md
 
 **Obsidian Tasks 是可选依赖，不是运行前提。** 核心格式使用 Tasks 风格的 emoji 元数据，所以装了 Tasks 插件会获得更强的查询/渲染体验；没装时就是可读可勾的普通 Markdown 任务。安装与配置 Tasks 的方式请以该插件官方说明为准。
 
-日记集成方式见 [日记投影](#日记投影)。本项目不会自动改你的真实日记，尤其不会去改每晚会被例行任务重写的文件。
+日记集成方式见 [日记投影](#日记投影)。v0.2.0 起可用 `dsh-todo-sync-diary` 主动把总待办投影进日记：默认 dry-run，`--write` 才写，只替换 `dsh-todo:projection` 标记区，写前备份+写后校验，绝不整文件重写。晚间例行接入步骤见 [docs/diary-integration.md](docs/diary-integration.md)。
 
 ## 在 DSH 里加载
 
@@ -229,6 +229,7 @@ npm pack                     # 生成 dsh-obsidian-todo-0.1.0.tgz，用于本地
 | `remove <id>` | 软删除：移入文末归档区；之后可用 `undo` 恢复 |
 | `sync [--check]` | 修复任务行缺失/重复 block id；`--check` 只检查，有问题时退出码 1 |
 | `project [--note <笔记名>] [--date YYYY-MM-DD]` | 输出带投影标记的今日 wikilink 块；**只写 stdout，不写日记** |
+| `dsh-todo-sync-diary --file <总待办> --diary <日记> --note <链接笔记名> --date YYYY-MM-DD [--write]` | 把总待办投影进日记；默认 dry-run；`--write` 才写（写前备份、标记区替换、读回校验） |
 | `watch [--interval <ms>]` | 轮询监视，JSON 模式输出 NDJSON 事件，Ctrl+C 退出 |
 | `demo [--dir <空目录>]` | 生成自包含示例库，不碰真实 vault |
 

@@ -109,10 +109,10 @@ if (next.changed) {
 - [ ] 用户在日记「我的修改区」写的内容未被触碰
 - [ ] 任务完成后投影中消失；重新打开任务的撤销操作后恢复链接
 
-## 本版本没有做什么
+## v0.2.0 的落地状态
 
-- 没有读取、修改、备份任何真实 vault 或真实日记；
-- 没有安装/修改 Obsidian Tasks；
-- 没有提供定时任务或自动运行 `project`；
-- 没有实现 Tasks 查询块模板（只提供零依赖 wikilink 投影）；
-- `upsertProjectionBlock` 不直接写磁盘；是否/如何落盘由日记所属的安全写入器决定。
+- 新增 `dsh-todo-sync-diary`：默认 dry-run；`--write` 才写，写前时间戳备份到日记旁的 `.dsh-todo-backups`、CAS 防并发、原子写、写后读回校验。
+- 已有投影标记只替换 `start..end`；没有标记时可插到 `## 今日待办` 标题下方（`--heading` 可改，传空则追加到文末）。这是唯一会主动写日记的入口，仍需显式 `--write`。
+- 2026-12-26 真实日记已首次接入：`待办/待办事项.md` → 当日日记的 wikilink 投影（只有维普任务；无日期的 Just Because 留在总待办，不进今日投影）。迁移前备份在 `Temp\2026-12-26.md.bak-before-todo-projection` 与工具时间戳备份。
+- 晚间例行模板/`schedule.json` 已加第 7.1 步：plan apply 成功后运行 `sync-diary.js ... --write --json`。`diary-safe-write` 本身负责自动区整块写入；投影只改其中标记区，两者不直接写同一区域。
+- 仍未做：Obsidian Tasks 查询块模板；没有常驻后台每分钟同步（投影由显式运行/晚间例行刷新，总待办本身是实时文件读写）；没有让例行自动把新任务写回总待办（总待办由用户/DSH 面板/CLI 维护，例行只读并投影）。

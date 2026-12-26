@@ -51,12 +51,12 @@ function parseJson(result) {
 test('CLI: help and version work without a file', async () => {
   const help = await runCli(['--help']);
   assert.equal(help.code, 0);
-  assert.match(help.stdout, /dsh-todo 0\.1\.0/);
+  assert.match(help.stdout, /dsh-todo 0\.2\.0/);
   assert.match(help.stdout, /--file/);
   assert.match(help.stdout, /undo \[--last\]/);
   const version = await runCli(['--version']);
   assert.equal(version.code, 0);
-  assert.equal(version.stdout.trim(), '0.1.0');
+  assert.equal(version.stdout.trim(), '0.2.0');
   const noArgs = await runCli([]);
   assert.equal(noArgs.code, 0);
   assert.match(noArgs.stdout, /用法/);
