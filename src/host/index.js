@@ -23,6 +23,7 @@ export function apply(ctx, config = {}) {
     backupRetention: resolved.backupRetention,
     maxBodyBytes: resolved.maxBodyBytes,
     basePath: ROUTE_PREFIX,
+    autoAssignIds: true,
   });
   ctx.effect(
     () =>

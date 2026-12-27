@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-28
+
+- DSH host `/list` 自动修复 ID：轮询发现 Obsidian 手写任务缺少/重复 block id 时，自动调用 `ensureTodoIdsFile` 以 CAS revision 原子补号并返回更新后的列表；不再需要手动点「修复 ID」。并发 Obsidian 编辑胜出时本轮返回最新文件状态，下一轮自动重试。正式 host 入口启用 `autoAssignIds:true`；测试/旧嵌入默认 false 保持旧语义。
+
 ## [0.2.0] - 2026-12-26
 
 - 新增 `dsh-todo-sync-diary`（`src/cli/sync-diary.js`）：把总待办的今日/逾期任务投影进真实日记，默认 dry-run；`--write` 才写。写前按日记路径时间戳备份、CAS 防并发覆盖、原子写、写后读回校验；已有 marker 只替换标记区，无 marker 时可锚定 `## 今日待办` 标题下方插入。

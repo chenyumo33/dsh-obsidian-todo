@@ -1,6 +1,6 @@
 {
   "name": "dsh-obsidian-todo",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Obsidian Markdown 作为唯一事实源的个人待办：核心库、CLI，以及 DeepSeek Harness 右侧栏待办面板。",
   "license": "MIT",
   "author": "chenyumo33",

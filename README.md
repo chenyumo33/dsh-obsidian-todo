@@ -102,7 +102,7 @@ node src/cli/index.js list --today --file notes/我的待办.md --date 2026-01-0
 node src/cli/index.js done <id> --file notes/我的待办.md
 ```
 
-`npm run check` 当前会运行 **85 条测试**（核心解析、块改写、ID/日期、今日视图、投影、日记同步、文件并发/冲突/原子写失败/watch、CLI、Host HTTP、客户端产物）。
+`npm run check` 当前会运行 **87 条测试**（核心解析、块改写、ID/日期、今日视图、投影、日记同步、自动补 ID、文件并发/冲突/原子写失败/watch、CLI、Host HTTP、客户端产物）。
 
 ## 接入 Obsidian
 
@@ -165,7 +165,7 @@ npm pack                     # 生成 dsh-obsidian-todo-0.1.0.tgz，用于本地
 - **移除（归档）**：行尾 `×` 或编辑区「移除…」，需要二次确认；移入归档后提示条提供「撤销」。
 - **同步状态**：右上角显示「已同步 HH:MM」/「同步中」/「同步失败」并支持手动刷新；每 4 秒轮询外部变化。
 - **外部冲突**：保存/勾选时若文件已被 Obsidian 改动，自动载入最新版本并提示；编辑中的草稿保留，可再次保存。
-- **ID 问题提示**：遇到 Obsidian 里新建但没有 block id 的任务，显示「修复 ID」按钮，只重写受影响的任务行。
+- **自动补 ID**：Obsidian 里新建但没有 block id 的任务，DSH host 轮询 `/list` 时自动原子补号，只改受影响的任务行，无需手动点击；并发编辑冲突时下一轮自动重试。原「修复 ID」按钮保留为兜底。
 - **主题**：优先使用 `--dsw-alias-*` 设计 token，带浅色回退值；适配窄右侧栏与键盘焦点。
 
 ### 界面预览

@@ -195,6 +195,7 @@ function mutationPayload(result, filePath, extra = {}) {
  * @param {number} [options.backupRetention]
  * @param {number} [options.maxBodyBytes]
  * @param {string} [options.basePath]
+ * @param {boolean} [options.autoAssignIds] When true, GET /list repairs missing/duplicate task ids before returning.
  * @param {() => Date} [options.now]
  * @param {(size: number) => Uint8Array} [options.randomBytes]
  * @returns {(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => Promise<void>}
@@ -205,6 +206,7 @@ export function createTodoApi({
   backupRetention = 20,
   maxBodyBytes = 262_144,
   basePath = ROUTE_PREFIX,
+  autoAssignIds = false,
   now = () => new Date(),
   randomBytes,
 } = {}) {
@@ -276,7 +278,16 @@ export function createTodoApi({
     if (action === '/list') {
       if (method !== 'GET') return { status: 405, body: null, allow: 'GET' };
       if (!effectiveFile) unconfigured();
-      const snapshot = await readTodoFile(effectiveFile);
+      let snapshot = await readTodoFile(effectiveFile);
+      if (autoAssignIds && snapshot.issues.length > 0) {
+        try {
+          await ensureTodoIdsFile(effectiveFile, writeOptions({ baseRevision: snapshot.revision }));
+        } catch (error) {
+          // A concurrent Obsidian edit wins; return its fresh state and retry on the next poll.
+          if (!(isTodoError(error) && error.code === ErrorCodes.CONFLICT)) throw error;
+        }
+        snapshot = await readTodoFile(effectiveFile);
+      }
       return { status: 200, body: { ok: true, ...snapshotPayload(snapshot, effectiveFile) } };
     }
 
