@@ -1,8 +1,8 @@
 # DSH 插件接入说明（Host + Client）
 
-本文面向想把 `dsh-obsidian-todo` 装进 DeepSeek Harness（DSH）的人，说明它用了哪些扩展点、如何配置、每个接口做什么。插件现为 **v0.3.0**；Windows 11 + DSH Desktop 0.3.0-rc.5 已完成真实安装、重启、右侧栏读写、外部同步、自动补 ID 与日记投影验收。
+本文面向想把 `dsh-obsidian-todo` 装进 DeepSeek Harness（DSH）的人，说明它用了哪些扩展点、如何配置、每个接口做什么。插件现为 **v0.3.0**；Windows 11 + DSH Desktop 0.3.0-rc.5 已完成真实安装、重启、右侧栏读写、外部同步、自动补 ID 与日记投影验收；2026-12-28 升级到 DSH Desktop 0.4.0-rc.1 后复核了加载（Host 路由已注册并受 WebServer 准入保护、侧栏底部「待办」入口可见），未在该版本逐项重跑面板读写交互。
 
-> **版本基线**：本机安装的 DSH 为 `0.3.0-rc.5`。以下 Host/Client API 结论来自该版本安装包内的源码/README 只读核对（`@deepseek-ai/dsh-host-webserver`、`dsh-client-ui-sidebar-right`、`dsh-client-ui-sidebar`、`dsh-client-ui-schedule`、`dsh-client-ui-react`、`dsh-client-connection`、`dsh-api-gateway` 及升级指南），不是凭旧版文档记忆。
+> **版本基线**：Host/Client API 结论来自 DSH `0.3.0-rc.5` 安装包内的源码/README 只读核对（`@deepseek-ai/dsh-host-webserver`、`dsh-client-ui-sidebar-right`、`dsh-client-ui-sidebar`、`dsh-client-ui-schedule`、`dsh-client-ui-react`、`dsh-client-connection`、`dsh-api-gateway` 及升级指南）。2026-12-28 在 `0.4.0-rc.1` 安装包内复核：`dsh-host-webserver` 仍有 `register(route)`，`dsh-client-ui-sidebar-right` 客户端产物仍含 `sidebarRightTabs` / `sidebar.right.pane.tab`，`dsh-client-ui-sidebar` 仍含 `sidebar.footer.action`。
 
 ## 目录
 
@@ -12,7 +12,7 @@
 - [HTTP 接口](#http-接口)
 - [错误格式与状态码](#错误格式与状态码)
 - [Client 扩展点与界面](#client-扩展点与界面)
-- [在 DSH 中安装（手动步骤）](#在-dsh-中安装手动步骤)
+- [在 DSH 中安装](#在-dsh-中安装)
 - [重载、停用与卸载](#重载停用与卸载)
 - [故障排查](#故障排查)
 - [人工验收清单](#人工验收清单)
@@ -87,11 +87,11 @@ ctx.webServer.register({
 
 ## 配置
 
-**推荐普通用户使用用户级配置文件**，不要修改 npm 包内的 `cordis.patch.yml`（更新会被覆盖）：
+**推荐普通用户使用用户级配置文件**，不要修改 npm 包内的 `cordis.patch.yml`（更新会被覆盖）。在仓库或解压后的包目录执行（`npm link`/`npm install -g` 后可用短命令 `dsh-todo-setup`，否则用 `node src/cli/setup.js`）：
 
 ```bash
-dsh-todo-setup --vault "<Obsidian 库根目录>" --note "待办/待办事项.md" --init
-dsh-todo-setup --show
+node src/cli/setup.js --vault "<Obsidian 库根目录>" --note "待办/我的待办.md" --init
+node src/cli/setup.js --show
 ```
 
 它原子写入 `~/.dsh/obsidian-todo.json`（默认 Windows `C:\Users\<你>\.dsh\obsidian-todo.json`，可用 `DSH_OBSIDIAN_TODO_CONFIG` 改路径）：
@@ -99,19 +99,21 @@ dsh-todo-setup --show
 ```json
 {
   "vaultPath": "D:/Notes/MyVault",
-  "notePath": "待办/待办事项.md"
+  "notePath": "待办/我的待办.md"
 }
 ```
 
-- `--vault` 给库根；`--note` 是相对库内的笔记路径（也可是绝对路径）。
-- 只给 `--vault` 不写 `--note` 时使用 `defaultNoteName`，默认 `DSH待办.md`。
-- `--file "<绝对路径>"` 可直接指定单篇笔记；`--init` 在文件不存在时建初始待办（已有文件不覆盖）；重新运行 setup 即改绑。
+- `--vault` 必须是已存在的库根目录；`--note` 是相对库内的笔记路径（也可是绝对路径），相对 `--note` 必须留在库内。
+- 只给 `--vault` 时重置为该库的默认笔记 `defaultNoteName`（默认 `DSH待办.md`），不会沿用上一次别的库的 `notePath`。
+- `--file "<路径>"` 可直接指定单篇笔记（相对路径按当前目录解析，保存为绝对路径并移除 `vaultPath`）。
+- 目标笔记必须已存在，否则加 `--init`：不存在则创建初始待办（含缺失上级目录），已存在则**不覆盖**并直接绑定。
+- 校验失败（目录不存在、笔记不存在/不是文件/编码格式不受支持、`--vault` 与 `--file` 同用等）以退出码 1 结束，**不会写入或改动已有配置**；重新运行 setup 即改绑；`--show` 打印配置文件、保存的字段、生效笔记及其是否存在。
 - DSH Host 启动时读取该文件；仓库/压缩包中自带的 `cordis.patch.yml` 是空占位，**不含任何真实路径**。用户配置不在 Git 仓库里，更新包不会丢。
 
-解析由 `src/config.js` 的 `resolveTodoConfig(config, env, cwd)` 完成；Host 先合并用户配置与非空的 bundle 显式配置（显式优先），然后按以下优先级选文件：
+解析由 `src/config.js` 的 `resolveTodoConfig(config, env, cwd)` 完成；Host 先读用户配置，再逐键合并 bundle/profile 的显式配置（非空字符串、非 `null` 才覆盖；空字符串/空白字符串忽略），然后按以下优先级选文件：
 
-1. `config.notePath`（显式笔记路径；绝对路径，或相对 `vaultPath`/cwd）；
-2. 环境变量 `DSH_OBSIDIAN_TODO_FILE`（同样规则；注意若设置了它而 `notePath` 为空，会覆盖 `vaultPath` 默认文件名）；
+1. `config.notePath`（显式笔记路径；绝对路径，或相对 `vaultPath`/cwd）——用户配置里的 `notePath` 非空时，环境变量不会覆盖它；
+2. 环境变量 `DSH_OBSIDIAN_TODO_FILE`（同样规则；仅 `notePath` 为空时生效，优先于 `vaultPath` 默认文件名）；
 3. 仅 `config.vaultPath` → `vaultPath` + `config.defaultNoteName`（默认 `DSH待办.md`）。
 
 如果三者为空 → `configured: false`，插件仍加载，`/health` 返回 `configured:false`，其他接口返回 503 `NOT_CONFIGURED`。
@@ -122,7 +124,7 @@ dsh-todo-setup --show
 | `notePath` | `''` | 待办笔记路径；绝对或相对 `vaultPath`（无 vaultPath 时相对 cwd） |
 | `defaultNoteName` | `DSH待办.md` | 仅配置 vaultPath 时使用 |
 | `backupDir` | 空（自动） | 空则用待办笔记同级 `.dsh-todo-backups/<文件名>-<路径哈希>/` |
-| `backupRetention` | `20` | 保留最近 N 份备份；`0` 表示不保留（撤销不可用但新写入仍成功？见下） |
+| `backupRetention` | `20` | 保留最近 N 份备份；`0` 表示写入成功后清空备份（写入仍成功，但之后无法 `undo`，见下） |
 | `maxBodyBytes` | `262144` | POST JSON 体积上限（字节）；≥1024 才生效 |
 
 > 实现上每次写入仍会先创建临时备份以便原子写失败时回滚，但 `backupRetention: 0` 会在写入成功后清空所有备份，因此之后无法通过 `undo` 撤销。建议保留默认值 20；需要撤销能力就不要设为 0。
@@ -153,7 +155,7 @@ dsh-todo-setup --show
 {
   "ok": true,
   "name": "dsh-obsidian-todo",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "configured": true,
   "exists": true,
   "healthy": true,
@@ -346,13 +348,15 @@ ctx.slots.register(
 
 依据：`dsh-client-ui-sidebar-right` README 的 “Extension seats” 两阶段注册与 `dsh-client-ui-schedule/src/client/index.ts` 的活样例；`sidebar.footer.action` 由 `dsh-client-ui-sidebar/src/client/contract/slots.ts` 声明、`SidebarRoot.tsx` 渲染；`dsh-client-ui-sidebar` README 说明 `sidebar.panellist`/`main` 可作为主面板入口（本版本采用更轻的 footer action + 右侧栏 tab，未注册主面板）。
 
-界面行为与限制见 README「界面说明」。**未附真实 DSH 截图，未在 live 页面做过人工交互验收。**
+界面行为与限制见 README「界面说明」。仓库里的 [docs/assets](assets/) 是本地 Chromium mock 页面（真实 `lib/client.js` + 真实 Host API，不是 DSH 壳）的交互截图；Windows 11 + DSH Desktop 0.3.0-rc.5 已在 live 右侧栏做过人工功能验收，但没有随仓库公开 DSH 壳内截图；0.4.0-rc.1 只做了加载复核。
 
-## 在 DSH 中安装（手动步骤）
+## 在 DSH 中安装
 
-> 以下步骤描述本包与 DSH bundle 机制的对接方式。**Windows 11 + DSH Desktop 0.3.0-rc.5 已按此方式真实安装并验收**；不同 DSH 版本/平台的 profile 安装入口可能不同，请先备份 profile。
+> **已实测的两种路径**：DSH Desktop 0.4.0-rc.1 自带 `dsh plugin` 命令，2026-12-28 在隔离的 `DSH_HOME` 里实测 `dsh plugin --profile demo add <tgz>` 可自动登记 bundle，`dsh --profile demo --dump-config` 输出中出现 `# == dsh-obsidian-todo` 层；Windows 11 + DSH Desktop 0.3.0-rc.5 则按早期手工方式装入 `desktop` profile 并完成 live 验收。本包的 `dsh` 声明（`dsh.bundle.patch` 指向 `cordis.patch.yml`，`dsh.client` 指向 `lib/client.js`）在两条路径下相同。
 
-1. 构建并打包：
+### 推荐：`dsh plugin`（DSH Desktop 0.4.0-rc.1 实测可用）
+
+1. 在仓库目录构建并打包：
 
    ```bash
    npm ci
@@ -360,20 +364,39 @@ ctx.slots.register(
    npm pack
    ```
 
-   得到 `dsh-obsidian-todo-0.3.0.tgz`。解包到 `<dsh-home>/bundles/dsh-obsidian-todo`（Windows `<dsh-home>` 为 `C:\Users\<你>\.dsh`）。
-2. 让包成为 DSH profile 可解析的依赖。在 profile 的 `node_modules` 下建 `dsh-obsidian-todo` Junction/符号链接指向 bundles 副本，profile `package.json` 的 `dependencies` 写 `link:` 路径，并把名称加入 `dsh.profile.bundles`。本机 DSH 0.3.0-rc.5 用 `pnpm install --offline` 可能因其他依赖缺 tarball 失败，所以手工链接是最稳路径。
+   得到 `dsh-obsidian-todo-0.3.0.tgz`。
+2. 找到 `dsh` 命令：DSH Desktop 自带启动器 `<DSH 安装目录>\resources\runtime\cli\bin\dsh.cmd`（Windows；不在 PATH 就用完整路径）。`dsh plugin --help` 会说明它把剩余参数转发给 profile 目录里的 pnpm。
+3. 建议先退出 DSH Desktop，然后把 tgz 装进桌面端使用的 profile（默认名 `desktop`）：
 
-   ```bash
-   # 示意，具体 profile 目录以你的 DSH 版本为准
-   npm install --save "<绝对路径>/dsh-obsidian-todo-0.3.0.tgz"
+   ```powershell
+   dsh plugin --profile desktop add "<绝对路径>\dsh-obsidian-todo-0.3.0.tgz"
    ```
 
-3. 在 profile 的 bundle 列表（`dsh.profile.bundles` 或该版本等价的启用列表）里加入 `dsh-obsidian-todo`。DSH 的 bundle 加载器会读取包内 `dsh.bundle.patch` 指向的 `cordis.patch.yml`，把 Host 插件行插入 loader 树；`dsh.client` 声明会被 `dsh-client-modules` 识别并提供 `./client`。
-4. 运行 `dsh-todo-setup --vault "<你的库根>" --note "待办/待办事项.md" --init` 写入用户级 `~/.dsh/obsidian-todo.json`；不需要改已安装包文件，更新后绑定仍在。
-5. 首次使用先运行 `dsh-todo init --file <同一路径>` 创建笔记，或在 Obsidian 中已有符合格式的笔记。
-6. 重新加载插件或重启 DSH（这是在你自己的环境里；本仓库的自动化测试从未重启 DSH）。打开右侧栏，应看到「待办」页或 guide 卡片「我的待办」；侧栏底部应有「待办」入口。
+   该命令转发给 pnpm，并在包声明了 `dsh.bundle` 时自动把 `dsh-obsidian-todo` 追加到 profile `package.json` 的 `dsh.profile.bundles`；不需要手工改 profile 文件。验证层已登记（不启动 DSH）：
 
-如果你使用的 DSH 版本有官方插件管理命令/界面，按它的流程安装本地包即可；本包没有自定义安装器或脚本去改写 profile。
+   ```powershell
+   dsh --profile desktop --dump-config
+   ```
+
+   输出中应出现 `# == dsh-obsidian-todo` 层，内含 `id: dsh-obsidian-todo` 与空的 `vaultPath` / `notePath` 占位。
+4. 写用户级绑定（不需要改已安装包里的任何文件）：
+
+   ```bash
+   node src/cli/setup.js --vault "<你的库根>" --note "待办/我的待办.md" --init
+   ```
+
+   写入 `~/.dsh/obsidian-todo.json`；`--init` 会创建不存在的笔记，已有笔记不覆盖。也可以换 `--file "<路径>.md"` 或只用 `--vault`（默认库内 `DSH待办.md`）。
+5. 重新启动 DSH Desktop。打开右侧栏的「待办」页，或点侧栏底部的「待办」入口；应能看到刚绑定的笔记内容。之后在 Obsidian 里直接改同一篇笔记，面板 4 秒内同步；手写 `- [ ] 标题` 缺少的 block id 由 Host 轮询 `/list` 自动补。
+6. 改绑：重新运行第 4 步指向新笔记，再重启 DSH。
+
+### 手工方式（没有 `dsh plugin` 的旧版本；0.3.0-rc.5 已按此验收）
+
+1. 同上：`npm ci && npm run check && npm pack` 得到 `dsh-obsidian-todo-0.3.0.tgz`，解包到 `<dsh-home>/bundles/dsh-obsidian-todo`（Windows `<dsh-home>` 为 `C:\Users\<你>\.dsh`）。
+2. 让包成为 DSH profile 可解析的依赖：在 profile 的 `node_modules` 下建 `dsh-obsidian-todo` Junction/符号链接指向 bundles 副本，profile `package.json` 的 `dependencies` 写 `link:` 路径，并把名称加入 `dsh.profile.bundles`。DSH 0.3.0-rc.5 上用 `pnpm install --offline` 可能因其他依赖缺 tarball 失败，所以手工链接是当时最稳的路径。
+3. profile 的 `dsh.profile.bundles` 加入 `dsh-obsidian-todo` 后，DSH 的 bundle 加载器会读取包内 `dsh.bundle.patch` 指向的 `cordis.patch.yml`，把 Host 插件行插入 loader 树；`dsh.client` 声明会被 `dsh-client-modules` 识别并提供 `./client`。
+4. 同推荐路径的第 4–6 步：`node src/cli/setup.js ...` 写用户级绑定 → 重启 DSH → 打开右侧栏「待办」。
+
+本包没有自定义安装器，也不会去改写 profile。
 
 ## 重载、停用与卸载
 
@@ -386,8 +409,9 @@ ctx.slots.register(
 
 | 现象 | 排查方向 |
 |---|---|
-| 面板显示「先把待办笔记接上」 | 503 `NOT_CONFIGURED`：`config.notePath`/`vaultPath` 或环境变量未生效；确认改的是已安装 bundle 的配置并已重载 |
-| 面板显示「待办笔记还不存在」 | 配置路径没有文件；运行 `dsh-todo init --file <同一路径>`；确认 DSH 进程有权限访问该路径 |
+| 面板显示「先把待办笔记接上」 | 503 `NOT_CONFIGURED`：用户级配置未生效、环境变量未设置或 bundle 配置为空；先运行 `node src/cli/setup.js --show` 确认，再重启 DSH |
+| 面板显示「待办笔记还不存在」 | 配置路径没有文件；运行 `node src/cli/setup.js --vault ... --note ... --init` 重新绑定并创建，或 `dsh-todo init --file <同一路径>`；确认 DSH 进程有权限访问该路径 |
+| `dsh-todo-setup` 报路径不存在/格式不支持 | 校验失败不会改配置；核对 `--vault` 目录、`--note` 是否在库内、目标笔记是否为 UTF-8 无 BOM + LF，再重跑；`--show` 可看当前仍生效的旧绑定 |
 | 显示「同步失败」网络错误 | 插件 Host 未激活、`webServer` 不可用、bundle 未加载或版本不兼容；查看 DSH 日志中 `[dsh-obsidian-todo]` |
 | 文件格式错误 422 | 笔记带 BOM/CRLF 或归档标记损坏；先用编辑器另存为 UTF-8 无 BOM + LF，核对归档标记 |
 | 保存时提示外部更新 | Obsidian 修改了同一文件；面板已载入最新快照，草稿仍在，确认后再次保存 |
@@ -404,4 +428,7 @@ ctx.slots.register(
 - [x] Obsidian 手写无 ID 任务 → host 轮询 `/list` 自动补 `^td-…`，无需点击按钮（v0.2.1）
 - [x] 真实日记 wikilink 投影安全接入：只改 `dsh-todo:projection` 标记区，写前备份、CAS、原子写、读回校验（v0.2.0）
 - [x] 用户级配置 `~/.dsh/obsidian-todo.json` + `dsh-todo-setup` 支持定向任意 vault/笔记，仓库无个人路径（v0.3.0；自动测试覆盖）
+- [x] 2026-12-28 升级到 DSH Desktop **0.4.0-rc.1** 后的加载复核：未登录访问 `/dsh-obsidian-todo/health` 返回 401，而不存在的路由返回 404（Host 路由已注册且受 WebServer 准入保护）；侧栏底部出现插件注册的「待办」入口（Client 已加载）
+- [x] 2026-12-28 隔离 `DSH_HOME` 实测 `dsh plugin --profile demo add <tgz>`：依赖写入、`dsh.profile.bundles` 自动追加 `dsh-obsidian-todo`、`dsh --profile demo --dump-config` 出现 `# == dsh-obsidian-todo` 层
+- [ ] 0.4.0-rc.1 上未逐项重跑面板读写/同步交互
 - [ ] Linux/macOS DSH Desktop 全流程未实机验证；未登录/非法 Origin 的拒绝由 DSH WebServer 负责，本插件不重复实现鉴权

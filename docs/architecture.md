@@ -162,7 +162,9 @@ sequenceDiagram
 export const name = 'dsh-obsidian-todo'
 export const inject = ['webServer']
 export function apply(ctx, config) {
-  // resolveTodoConfig(config, process.env)
+  // 先读 ~/.dsh/obsidian-todo.json（可用 DSH_OBSIDIAN_TODO_CONFIG 改路径），
+  // 再用非空的 bundle 字段逐键覆盖，最后由 resolveTodoConfig 选唯一笔记
+  const resolved = resolveTodoConfig(mergeExplicitConfig(readUserConfig(), config), process.env)
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: '/dsh-obsidian-todo',
@@ -176,8 +178,8 @@ export function apply(ctx, config) {
 
 - 旧版资料中的 `connection.requestRejection(req)` 已在 0.2.2-rc.2 的 Connection/Token 迁移中删除；安装包内的升级指南明确写着改用 `admit`，路由由 WebServer 统一准入。
 - 在 0.3.0-rc.5 的 `@deepseek-ai/dsh-host-webserver` 中，`WebRoute` 的 `auth` 默认是 `'required'`。请求进入 handler 前，WebServer 触发 `webserver/authorize`，由 Connection 监听器检查 Host/Origin fence，并调用已注册的认证 provider；`required` 且无人作出允许决定时返回 503，被拒绝返回 401/403。
-- 因此本插件显式声明 `auth: 'required'`，不保存、不读取、不转发任何 Cookie/token，也不重复实现一套鉴权。Host handler 不接收“文件路径”参数；文件只能来自插件配置/环境变量。
-- 本结论来自对 `dsh-host-webserver` 0.3.0-rc.5 的 `src/index.ts`、`dsh-client-connection` 的 `src/rpc-host.ts` 及 `docs/upgrade-guide/v0.2.2-rc.2/connection-page-peer/guide.zh.md` 的只读检查；**未在 live DSH 里发请求验证真实登录态**。
+- 因此本插件显式声明 `auth: 'required'`，不保存、不读取、不转发任何 Cookie/token，也不重复实现一套鉴权。Host handler 不接收“文件路径”参数；文件只能来自插件配置/用户配置/环境变量。
+- 本结论来自对 `dsh-host-webserver` 0.3.0-rc.5 的 `src/index.ts`、`dsh-client-connection` 的 `src/rpc-host.ts` 及 `docs/upgrade-guide/v0.2.2-rc.2/connection-page-peer/guide.zh.md` 的只读检查。2026-12-28 在 live DSH 0.4.0-rc.1 上做过未登录探测：不存在的路由返回 404，`/dsh-obsidian-todo/health` 返回 401（路由已注册并被准入拦截）；**没有用登录态请求逐项复核 0.4.0-rc.1 的 API 响应**。
 
 `createTodoApi` 只做：
 
@@ -227,5 +229,10 @@ export function apply(ctx, config) {
 | Host HTTP 全路由、错误映射、请求限制、配置解析、插件注册 | `tests/host.test.js` 本地回环 `http.createServer` + 假 Cordis ctx | 已运行通过（未经过 DSH 登录态） |
 | 客户端 bundle 构建与模块加载导出 | `scripts/build-client.mjs`、`tsc --noEmit`、`tests/client-build.test.js` VM 加载 | 已运行通过（该单项只做 VM 加载；浏览器 mock 渲染见下行） |
 | 客户端组件交互（本地 mock 浏览器页） | 真实 `lib/client.js` + 真实 Host API + 演示数据，在本地 Chromium 中自动化：快速添加、展开编辑、勾选、移除确认、撤销、外部新增无 ID、修复 ID、浅/深 token 截图 | 已运行通过（脚本为本地 `.scratch` 冒烟，未纳入 CI；**不是 DSH live 壳**） |
-| GitHub Actions 矩阵 | `.github/workflows/ci.yml` | 配置已写；尚未 push 到远程，未实际在 GitHub 运行 |
-| live DSH 安装、重载、右侧栏目视、真实登录态鉴权 | — | **未验证** |
+| 用户配置/setup CLI：创建/改绑/相对路径/默认笔记/非法输入不落配置 | `tests/user-config.test.js` 临时目录 + 真实 CLI spawn | 已运行通过（Windows 本机） |
+| Host 配置优先级：空占位不覆盖用户配置、非空 bundle 字段覆盖、环境变量回退/被 notePath 覆盖 | `tests/host.test.js` 隔离 `DSH_OBSIDIAN_TODO_CONFIG` + 临时配置 | 已运行通过 |
+| GitHub Actions 矩阵 | `.github/workflows/ci.yml` | 配置已随仓库提交；仓库尚未 push 到远程，未实际在 GitHub 运行 |
+| live DSH 安装、重载、右侧栏验收 | Windows 11 + DSH Desktop 0.3.0-rc.5 | 已验收（2026-12-26 至 12-28：真实笔记读写、勾选、撤销、外部同步、自动补 ID、日记投影） |
+| DSH 0.4.0-rc.1 升级后加载 | 本机 live 未登录探测 + 安装包源码复核 + 运行中 UI 观察 | Host 路由已注册并受准入保护（health 401 / 未知路由 404）；侧栏「待办」入口可见；未逐项重跑面板读写 |
+| `dsh plugin add` 安装路径 | 隔离 `DSH_HOME` 运行 DSH 0.4.0-rc.1 自带 `dsh plugin --profile demo add <tgz>` + `--dump-config` | 依赖写入、bundles 自动登记、合成配置出现 `# == dsh-obsidian-todo` 层 |
+| Linux/macOS 桌面端、DSH 0.4.0 正式版及以后 | — | **未验证** |

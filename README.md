@@ -46,8 +46,8 @@
 |---|---|
 | 核心库 | 解析/序列化 Tasks 风格 Markdown；标题、缩进详情、计划/截止/完成日期、优先级、稳定 block id；归档；修复缺失/重复 ID；今日视图；纯函数投影 helper |
 | 存储层 | 只改目标块的字节级编辑；SHA-256 修订号 CAS；进程内队列 + 跨进程锁；临时文件 + fsync + rename 原子写；备份链逐步撤销；轮询 watch |
-| CLI | `init / list / show / add / edit / done / undo / remove / sync / project / watch / demo`；`--json` 与人类可读输出；任意 `--file`；另有 `dsh-todo-sync-diary` 安全投影到日记 |
-| DSH Host | Cordis bundle 插件；同源 `/dsh-obsidian-todo` HTTP 路由；经 DSH `WebServer` 的 `auth: 'required'` 准入；配置 `vaultPath` / `notePath` |
+| CLI | `init / list / show / add / edit / done / undo / remove / sync / project / watch / demo`；`--json` 与人类可读输出；任意 `--file`；另有 `dsh-todo-sync-diary` 安全投影到日记、`dsh-todo-setup` 绑定任意 Obsidian 笔记 |
+| DSH Host | Cordis bundle 插件；同源 `/dsh-obsidian-todo` HTTP 路由；经 DSH `WebServer` 的 `auth: 'required'` 准入；启动时读取用户级 `~/.dsh/obsidian-todo.json`（空占位不覆盖用户配置），也可用 `vaultPath` / `notePath` 显式配置 |
 | DSH Client | 右侧栏 `sidebar.right.pane.tab` 面板 + `sidebar.footer.action` 全局入口；快速添加、列表、展开编辑详情与日期/优先级、勾选、删除确认与撤销、同步状态、外部冲突恢复 |
 | 工程化 | Node 内置测试、TSX 类型检查、esbuild 客户端产物、GitHub Actions（Ubuntu/Windows × Node 22/24）、MIT、文档与 ADR |
 
@@ -77,16 +77,19 @@ Host 与 Client 只交换同一份笔记的快照与写操作，没有本地任�
 
 ## 快速开始
 
-要求 Node.js ≥ 22。
+要求 Node.js ≥ 22（核心库、CLI 与测试不依赖 DSH；Windows / Linux / macOS 均可运行）。
 
 ```bash
+git clone https://github.com/chenyumo33/dsh-obsidian-todo.git
+cd dsh-obsidian-todo
 npm ci
 npm run check          # 重新构建客户端、类型检查、跑全部测试
-npm link               # 可选：把 dsh-todo 命令链接到全局
 
-dsh-todo demo          # 在 ./dsh-todo-demo 生成一套可直接试用的示例库
-dsh-todo list --today --file "./dsh-todo-demo/待办.md"
+node src/cli/index.js demo          # 在 ./dsh-todo-demo 生成一套可直接试用的示例库
+node src/cli/index.js list --today --file "./dsh-todo-demo/待办.md"
 ```
+
+> 不想每次都敲 `node src/cli/index.js`？运行一次 `npm link`（或 `npm install -g .`）后即可直接用 `dsh-todo`、`dsh-todo-setup`、`dsh-todo-sync-diary`。不 link 也不影响任何功能：下文命令都能用 `node src/cli/...` 直接执行。
 
 `demo` 只在空目录中创建示例，不触碰任何真实 vault。它会生成：
 
@@ -103,7 +106,7 @@ node src/cli/index.js list --today --file notes/我的待办.md --date 2026-01-0
 node src/cli/index.js done <id> --file notes/我的待办.md
 ```
 
-`npm run check` 当前会运行 **89 条测试**（核心解析、块改写、ID/日期、今日视图、投影、日记同步、自动补 ID、用户配置/setup、文件并发/冲突/原子写失败/watch、CLI、Host HTTP、客户端产物）。
+`npm run check` 当前会运行 **94 条测试**（核心解析、块改写、ID/日期、今日视图、投影、日记同步、自动补 ID、用户配置/setup CLI 含非法输入校验、Host 配置优先级、文件并发/冲突/原子写失败/watch、CLI、Host HTTP、客户端产物）。
 
 ## 配置：指向你的 Obsidian 笔记
 
@@ -111,21 +114,26 @@ node src/cli/index.js done <id> --file notes/我的待办.md
 
 ### 推荐：用户级配置文件
 
-`npm link` 或安装 tgz 后（也可以直接 `node src/cli/setup.js ...`）：
+在仓库目录（或解压后的包目录）里执行——不管 `dsh-todo-setup` 有没有全局命令，`node src/cli/setup.js` 都能直接跑：
 
 ```bash
-# 绑定某个 Obsidian 库里已有的笔记（相对 vault 的路径）
-dsh-todo-setup --vault "<你的 Obsidian 库根目录>" --note "待办/待办事项.md"
+# 绑定库里已有的一篇笔记（相对 vault 根目录）
+node src/cli/setup.js --vault "<你的 Obsidian 库根目录>" --note "待办/我的待办.md"
 
-# 若还没有待办笔记：--init 会创建它（已有文件不会被覆盖）
-dsh-todo-setup --vault "<你的 Obsidian 库根目录>" --note "待办/待办事项.md" --init
+# 还没有待办笔记：--init 会创建它（已有笔记不会被覆盖）
+node src/cli/setup.js --vault "<你的 Obsidian 库根目录>" --note "待办/我的待办.md" --init
 
-# 也可以直接给笔记绝对路径；--init 可选
-dsh-todo-setup --file "<绝对路径>/待办/待办事项.md" --init
+# 只给 vault 目录：默认绑定库内的 DSH待办.md（没有就加 --init 创建）
+node src/cli/setup.js --vault "<你的 Obsidian 库根目录>" --init
 
-# 看看现在会读写哪一篇
-dsh-todo-setup --show
+# 直接给某一篇笔记的路径（相对路径按当前目录解析后存为绝对路径）
+node src/cli/setup.js --file "<绝对路径>/待办/我的待办.md" --init
+
+# 查看当前绑定（不改任何文件）
+node src/cli/setup.js --show
 ```
+
+已经 `npm link` 或 `npm install -g` 装过命令的话，把 `node src/cli/setup.js` 换成 `dsh-todo-setup` 即可；在安装过 tgz 的 profile 目录里也可以直接 `node node_modules/dsh-obsidian-todo/src/cli/setup.js ...`。
 
 它写入：
 
@@ -133,36 +141,80 @@ dsh-todo-setup --show
 ~/.dsh/obsidian-todo.json      （Windows：C:\Users\<你>\.dsh\obsidian-todo.json）
 ```
 
-示例内容：
+示例内容（`--vault` + `--note` 模式）：
 
 ```json
 {
   "vaultPath": "D:/Notes/MyVault",
-  "notePath": "待办/待办事项.md"
+  "notePath": "待办/我的待办.md"
 }
 ```
 
-`vaultPath` 是 Obsidian 库根目录；`notePath` 是库内笔记的相对路径，也可写绝对路径。只写 `--vault` 时默认用库内 `DSH待办.md`。**重启 DSH 后生效**；要换另一篇笔记重新运行 `dsh-todo-setup ...` 再重启即可。这个设置只影响 DSH 待办面板读写哪篇笔记，不移动、不改写你的 vault 结构。
+`--file` 模式只写 `notePath`（绝对路径）并移除 `vaultPath`：
+
+```json
+{
+  "notePath": "D:/Notes/MyVault/待办/我的待办.md"
+}
+```
+
+字段含义：
+
+| 字段 | 含义 |
+|---|---|
+| `vaultPath` | Obsidian 库根目录（绝对路径）。只有它时，笔记 = `vaultPath` + `defaultNoteName`（默认 `DSH待办.md`） |
+| `notePath` | 待办笔记路径：相对 `vaultPath`，或绝对路径（`--file` 模式存绝对路径） |
+| `defaultNoteName` | 可选，`vaultPath` 回退时使用的文件名，默认 `DSH待办.md` |
+
+`dsh-todo-setup` 的校验规则（任何一步失败都**不会**写入或改动已有配置）：
+
+- `--vault` 必须是已存在的目录；相对 `--note` 必须位于该库内，且目标笔记必须已存在（除非加 `--init`）；
+- `--init` 在笔记不存在时创建初始待办（含缺失的上级目录）；笔记已存在时**不覆盖**，直接绑定；
+- 目标笔记必须能按本项目格式读取（UTF-8 无 BOM、LF；见[数据格式](#数据格式)），否则拒绝绑定；
+- `--vault` 与 `--file` 只能二选一；`--vault` 单独使用时会把笔记重置为该库的默认笔记（`DSH待办.md`），不会沿用上一次别的库的 `notePath`。
+
+**生效时机**：Host 只在启动时读取配置，所以运行 `dsh-todo-setup` 后要**重启 DSH**（重新打开桌面端，或重启加载该 profile 的进程）。之后在 Obsidian 里改同一篇笔记会在 4 秒内同步到面板。
+
+**改绑**：重新运行 `dsh-todo-setup ...` 指向新笔记（或用 `--file` 换模式），再重启 DSH。想换回"库里默认笔记"就只传 `--vault`（必要时加 `--init`）。`--show` 会打印配置文件路径、已保存字段、生效笔记以及该文件当前是否存在。
 
 ### 其他方式与优先级
 
-其他部署方式：环境变量 `DSH_OBSIDIAN_TODO_FILE=<笔记绝对路径>`；或管理员在 bundle patch 的 `config.notePath` / `config.vaultPath` 中固定。解析规则：非空的显式 bundle 配置优先；其次是用户级/环境变量配置（`notePath` > `DSH_OBSIDIAN_TODO_FILE` > `vaultPath` + `defaultNoteName`）。仓库自带 [cordis.patch.yml](cordis.patch.yml) 只有空占位路径，因此**正常安装后没有额外配置时插件会加载但不绑定文件（显示配置指引），不会误读写别人的笔记**。
-
-用户配置文件路径可用 `DSH_OBSIDIAN_TODO_CONFIG=<json路径>` 覆盖（适合多环境或测试）。
+- 环境变量 `DSH_OBSIDIAN_TODO_FILE=<笔记路径>`：仅在 `notePath` 为空时生效；有 `vaultPath` 时相对路径相对库根解析，否则相对 DSH 进程 cwd。设置了它且 `notePath` 为空时，它优先于 `vaultPath` + 默认文件名。
+- 高级部署：在 **profile 自己的 `cordis.patch.yml`**（不是包里那份文件）里按 `id` 覆盖 `dsh-obsidian-todo` 行的 `config` 字段。
+- 合并顺序：Host 先读用户级配置，再逐键合并 bundle/profile 里的**非空**显式字段（空字符串、`null`、空白字符串忽略，因此仓库自带的空占位不会抹掉用户配置）；然后按 **`notePath` > `DSH_OBSIDIAN_TODO_FILE` > `vaultPath` + `defaultNoteName`** 选择唯一笔记。用户配置里 `notePath` 非空时，环境变量不会覆盖它。仓库自带 [cordis.patch.yml](cordis.patch.yml) 只有空占位路径，因此**正常安装后没有额外配置时插件会加载但不绑定文件（显示配置指引），不会误读写别人的笔记**。
+- 用户配置文件路径可用 `DSH_OBSIDIAN_TODO_CONFIG=<json路径>` 覆盖（多环境或测试用）；`dsh-todo-setup` 与 Host 都读同一个变量。
 
 ### 从 GitHub 安装到 DSH 的完整顺序
 
+下面以 **DSH Desktop 0.4.0-rc.1 / Windows 11** 实测的 CLI 行为为准。`dsh plugin ... add` 是在隔离的 `DSH_HOME` 下用 `--profile demo` 实测的（依赖写入、`dsh.profile.bundles` 自动追加、`dsh --profile demo --dump-config` 出现 `# == dsh-obsidian-todo` 层），**没有在真实 `desktop` profile 上重装**；0.3.0-rc.5 的手工装法与验收记录见 [docs/dsh-plugin.md](docs/dsh-plugin.md)。Linux/macOS 桌面端未实机验证。
+
 ```bash
-git clone https://github.com/<你的账号>/dsh-obsidian-todo.git
+git clone https://github.com/chenyumo33/dsh-obsidian-todo.git
 cd dsh-obsidian-todo
 npm ci
 npm run check
 npm pack                       # 得到 dsh-obsidian-todo-0.3.0.tgz
 ```
 
-1. 按 [docs/dsh-plugin.md](docs/dsh-plugin.md) 把 tgz 装到你的 DSH profile，并在 `dependencies` / `dsh.profile.bundles` 启用 `dsh-obsidian-todo`。不同 DSH 版本安装入口可能不同；DSH 0.3.0-rc.5 Windows 的手工 Junction 方式与已验收记录见该文档。
-2. `npm link` 或直接 `node src/cli/setup.js --vault ... --note ...` 写入用户配置。
-3. 重启 DSH，打开右侧栏「待办」。在 Obsidian 里直接改同一篇笔记，4 秒内自动同步；手写 `- [ ] 标题` 没有 block id 也会自动补。
+1. 确认 `dsh` 命令可用。DSH Desktop 自带 CLI 启动器 `<DSH 安装目录>\resources\runtime\cli\bin\dsh.cmd`（例如 `C:\Program Files\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd`；不在 PATH 里就直接用完整路径）。`dsh plugin --help` 应提示它把参数转发给 profile 目录里的 pnpm。
+2. 把 tgz 装进桌面端使用的 profile（默认名 `desktop`）：
+
+   ```powershell
+   dsh plugin --profile desktop add "<绝对路径>\dsh-obsidian-todo-0.3.0.tgz"
+   ```
+
+   该命令将包管理转发给 pnpm，并在包声明了 `dsh.bundle` 时自动把 `dsh-obsidian-todo` 追加到 `dsh.profile.bundles`。建议先退出 DSH Desktop 再装；装完重新启动。
+3. 写入用户级绑定（不需要改仓库或包内任何文件）：
+
+   ```bash
+   node src/cli/setup.js --vault "<你的 Obsidian 库根目录>" --note "待办/我的待办.md" --init
+   ```
+
+   它会创建/校验笔记并写入 `~/.dsh/obsidian-todo.json`；也可以换成 `--file "<绝对路径>.md" --init` 或只给 `--vault`（默认 `DSH待办.md`）。
+4. 重启 DSH Desktop，打开右侧栏的「待办」页，或点侧栏底部的「待办」入口。在 Obsidian 里直接改同一篇笔记，4 秒内自动同步；手写 `- [ ] 标题` 没有 block id 也会由 Host 自动补。
+5. 换笔记：重复第 3 步指向新笔记，再重启 DSH。
+
+> 没有 `dsh plugin` 命令的旧版本（如 Windows 上的 0.3.0-rc.5）按 [docs/dsh-plugin.md](docs/dsh-plugin.md) 的手工步骤把包加入 profile 的依赖与 bundle 列表即可；装好后同样用第 3–5 步配置，完全不需要改包内文件。
 
 ## 接入 Obsidian
 
@@ -170,45 +222,41 @@ npm pack                       # 得到 dsh-obsidian-todo-0.3.0.tgz
 2. 用 CLI 初始化（不会覆盖已有文件）：
 
    ```bash
-   dsh-todo init --file "<你的 Obsidian 库路径>/我的待办.md"
+   node src/cli/index.js init --file "<你的 Obsidian 库路径>/我的待办.md"
    ```
 
-   也可以在已有笔记里直接写 `- [ ] 标题 ^td-YYYYMMDD-xxxxxx` 任务行；缺少 ID 的条目可以在面板或 `dsh-todo sync` 里一次性修复。
-3. 在 DSH 插件配置里让 `vaultPath` 或 `notePath` 指向它，见 [在 DSH 里加载](#在-dsh-里加载)。
+   （已 `npm link` 的话可简写为 `dsh-todo init ...`。）也可以在已有笔记里直接写 `- [ ] 标题 ^td-YYYYMMDD-xxxxxx` 任务行；缺少 ID 的条目会在面板轮询 `/list` 时自动补号，也可用 `node src/cli/index.js sync --file ...` 一次性修复。
+3. 用 `node src/cli/setup.js --vault "<库根>" --note "我的待办.md"` 把它绑定给 DSH，见 [配置](#配置指向你的-obsidian-笔记)。
 4. 用 Obsidian 打开检查：任务显示成普通复选框，缩进详情正常，归档区在文末。
 
 **Obsidian Tasks 是可选依赖，不是运行前提。** 核心格式使用 Tasks 风格的 emoji 元数据，所以装了 Tasks 插件会获得更强的查询/渲染体验；没装时就是可读可勾的普通 Markdown 任务。安装与配置 Tasks 的方式请以该插件官方说明为准。
 
-日记集成方式见 [日记投影](#日记投影)。v0.2.0 起可用 `dsh-todo-sync-diary` 主动把总待办投影进日记：默认 dry-run，`--write` 才写，只替换 `dsh-todo:projection` 标记区，写前备份+写后校验，绝不整文件重写。晚间例行接入步骤见 [docs/diary-integration.md](docs/diary-integration.md)。
+日记集成方式见 [日记投影](#日记投影)。v0.2.0 起可用 `dsh-todo-sync-diary` 主动把总待办投影进日记：默认 dry-run，`--write` 才写，只替换 `dsh-todo:projection` 标记区，写前备份+写后校验，绝不整文件重写。接入步骤见 [docs/diary-integration.md](docs/diary-integration.md)。
 
 ## 在 DSH 里加载
 
-源码中的 Host/Client 半按本机 **DSH 0.3.0-rc.5** 的公开扩展接口编写：
+源码中的 Host/Client 半按 DSH **0.3.0-rc.5** 的公开扩展接口编写，并在 **0.4.0-rc.1** 上复核了加载路径：
 
 - Host：`ctx.webServer.register({ kind: 'prefix', path, auth: 'required', handler })`，由 DSH 的 `webserver/authorize` 完成来源校验与登录校验；
 - Client：`ctx.sidebarRightTabs.register(...)` + `ctx.slots.register({ name: 'sidebar.right.pane.tab', key })`，以及 `sidebar.footer.action` 入口。
 
-> **验证状态（2026-12-28）**：本包已在真实 DSH Desktop **0.3.0-rc.5 / Windows 11** 装入、重启加载并在右侧栏验收：真实 Obsidian 笔记读写、勾选、撤销、外部改动数秒同步、手写任务自动补 ID、日记 wikilink 投影均有实际运行证据。核心库/CLI/Host/Client 共 89 条自动测试。不同 DSH 小版本或 Linux/macOS 桌面端的 profile 安装入口可能不同；[docs/dsh-plugin.md](docs/dsh-plugin.md) 提供接入步骤与排障，不保证每个版本都能一键安装。
+> **验证范围（2026-12-28）**
+>
+> - **DSH Desktop 0.3.0-rc.5 / Windows 11**：完整 live 验收——装入、重启加载、右侧栏真实 Obsidian 笔记读写、勾选、撤销、外部改动数秒同步、手写任务自动补 ID、日记 wikilink 投影均有实际运行证据。
+> - **DSH Desktop 0.4.0-rc.1 / Windows 11**：升级后实测插件仍被加载——未登录访问 `/dsh-obsidian-todo/health` 返回 401，而同一时刻不存在的路由返回 404（说明 Host 路由已注册且被 WebServer 准入拦截）；侧栏底部出现插件注册的「待办」入口；安装包内 `dsh-host-webserver` 的 `register(route)`、`dsh-client-ui-sidebar-right` 的 `sidebarRightTabs` 与 `dsh-client-ui-sidebar` 的 `sidebar.footer.action` 仍在。**没有在 0.4.0-rc.1 上逐项重跑面板读写交互。**
+> - **兼容范围**：`engines.dsh` 为 `>=0.3.0-rc.5 <0.4.0`。按 DSH 的 `includePrerelease` 语义，它接受 0.4.0 预发布版（当前安装的 0.4.0-rc.1 满足），但拒绝 0.4.0 正式版及之后版本（未验证，会被 DSH 安装/启动检查拒绝）。Linux/macOS 桌面端未实机验证；核心库/CLI 的自动测试在 CI 中覆盖 Ubuntu 与 Windows、Node 22/24（CI 配置已写，尚未在 GitHub 上实际运行）。自动测试当前共 **94 条**。
+> - 不同 DSH 小版本的 profile 安装入口可能不同；[docs/dsh-plugin.md](docs/dsh-plugin.md) 提供接入步骤、手工兜底与排障。
 
-一般步骤：
+从 GitHub 安装的完整命令见上文 [从 GitHub 安装到 DSH 的完整顺序](#从-github-安装到-dsh-的完整顺序)。摘要：
 
 ```bash
 npm ci
-npm run build
+npm run check
 npm pack                     # 生成 dsh-obsidian-todo-0.3.0.tgz，用于本地安装
+dsh plugin --profile desktop add "<绝对路径>/dsh-obsidian-todo-0.3.0.tgz"
+node src/cli/setup.js --vault "<你的 Obsidian 库路径>" --note "待办/我的待办.md" --init
+# 重启 DSH，打开右侧栏的「待办」，或点击侧栏底部的「待办」入口
 ```
-
-然后按 [docs/dsh-plugin.md](docs/dsh-plugin.md)：
-
-1. 把打包产物安装到 DSH profile 可解析的依赖中，并让 profile 的 bundle 列表启用 `dsh-obsidian-todo`；
-2. （推荐）用户级配置，不需要改包内文件：
-
-   ```bash
-   node src/cli/setup.js --vault "<你的 Obsidian 库路径>" --note "待办/待办事项.md" --init
-   ```
-
-   它写入 `~/.dsh/obsidian-todo.json`，重启 DSH 后生效；详见 [配置](#配置指向你的-obsidian-笔记)。高级部署也可在 bundle `cordis.patch.yml` 的 `config` 填 `vaultPath` / `notePath`，或设置环境变量 `DSH_OBSIDIAN_TODO_FILE`。
-3. 重载插件/重启 DSH，打开右侧栏的「待办」，或点击侧栏底部的「待办」入口。
 
 没有配置笔记路径时，插件仍能加载，但只有 `/health` 可用；面板会显示配置指引。
 
@@ -228,7 +276,7 @@ npm pack                     # 生成 dsh-obsidian-todo-0.3.0.tgz，用于本地
 
 ### 界面预览
 
-以下图片是用**仓库内真实构建产物 `lib/client.js` + 真实 Host API**，在本地 Chromium 的 mock 页面（不是 DSH 壳）里运行并自动交互后截取的，用于展示组件外观与验证基本流程。**它们不是 DSH live 截图**；DSH 壳内的实际字体、间距、z-index 与主题 token 仍需人工验收。
+以下图片是用**仓库内真实构建产物 `lib/client.js` + 真实 Host API**，在本地 Chromium 的 mock 页面（不是 DSH 壳）里运行并自动交互后截取的，用于展示组件外观与验证基本流程。**它们不是 DSH live 截图**；DSH 壳内（0.3.0-rc.5）已做过人工功能验收，但仓库没有随附 DSH 壳内截图。
 
 | 浅色主题 | 深色主题 token |
 |---|---|
@@ -286,6 +334,7 @@ npm pack                     # 生成 dsh-obsidian-todo-0.3.0.tgz，用于本地
 | `undo [--last]` | 不带 id（或 `--last`）撤销上一次文件写操作，包括移除归档 |
 | `remove <id>` | 软删除：移入文末归档区；之后可用 `undo` 恢复 |
 | `sync [--check]` | 修复任务行缺失/重复 block id；`--check` 只检查，有问题时退出码 1 |
+| `dsh-todo-setup --vault <库根> [--note <相对路径>] [--init]` / `--file <路径> [--init]` / `--show` | 写入或查看用户级绑定（`~/.dsh/obsidian-todo.json`）；见[配置](#配置指向你的-obsidian-笔记) |
 | `project [--note <笔记名>] [--date YYYY-MM-DD]` | 输出带投影标记的今日 wikilink 块；**只写 stdout，不写日记** |
 | `dsh-todo-sync-diary --file <总待办> --diary <日记> --note <链接笔记名> --date YYYY-MM-DD [--write]` | 把总待办投影进日记；默认 dry-run；`--write` 才写（写前备份、标记区替换、读回校验） |
 | `watch [--interval <ms>]` | 轮询监视，JSON 模式输出 NDJSON 事件，Ctrl+C 退出 |
@@ -324,7 +373,7 @@ npm pack                     # 生成 dsh-obsidian-todo-0.3.0.tgz，用于本地
 <!-- dsh-todo:projection:end -->
 ```
 
-`upsertProjectionBlock(diaryText, block)` 是纯函数：已有标记时只替换标记区，其他字节不变；没有时追加。项目**不自动调用它写真实日记**。若要把日记例行脚本接上，必须让例行任务尊重投影标记区，而不是整文件覆盖；步骤和核对清单见 [docs/diary-integration.md](docs/diary-integration.md)。
+`upsertProjectionBlock(diaryText, block)` 是纯函数：已有标记时只替换标记区，其他字节不变；没有时追加。纯函数本身不写文件；要写入真实日记必须显式运行 `dsh-todo-sync-diary ... --write`（默认 dry-run，只打印不写；写前备份、替换标记区、写后校验），项目不会在后台自动写日记。若要把日记例行脚本接上，必须让例行任务尊重投影标记区，而不是整文件覆盖；步骤和核对清单见 [docs/diary-integration.md](docs/diary-integration.md)。
 
 ## 隐私与安全
 
@@ -344,11 +393,11 @@ npm test            # node --test "tests/*.test.js"
 npm run check       # 以上三步依次执行
 ```
 
-测试使用 `os.tmpdir()` 下的临时目录并在结束后清理；不读写真实 vault，不安装到 live DSH，不重启 DSH。CI 在 Ubuntu 与 Windows 上分别用 Node 22、24 执行安装、构建、`git diff --exit-code -- lib/client.js`、类型检查、测试与 `npm pack --dry-run`。
+测试使用 `os.tmpdir()` 下的临时目录并在结束后清理；不读写真实 vault，不安装到 live DSH，不重启 DSH（live 安装与验收是单独的手工步骤，见上文验证范围）。CI 配置在 Ubuntu 与 Windows 上分别用 Node 22、24 执行安装、构建、`git diff --exit-code -- lib/client.js`、类型检查、测试与 `npm pack --dry-run`。CI 工作流已随仓库提交，但仓库尚未 push，因此还没有 GitHub Actions 的远程运行记录；本地 Windows（Node 24）已通过 `npm run check`。
 
 ## 已知限制与未验证项
 
-- **未在 live DSH 装载**：Host/Client 的接口依据本机安装包源码核对，打包与模块加载测试通过，但真实 profile 装配、右侧栏布局、主题实际表现未有 live 截图或人工验收。
+- **DSH 版本与平台验证边界**：Windows 11 + DSH Desktop 0.3.0-rc.5 已完整验收；0.4.0-rc.1 已实测加载（Host 路由已注册、侧栏「待办」入口可见），未逐项重跑面板读写交互；Linux/macOS 桌面端、DSH 0.4.0 正式版及以后版本未验证（`engines.dsh` 也会拒绝 0.4.0 正式版及以后版本）。
 - **单任务文件、单用户**：一个配置只指向一个待办笔记；不合并多库，不做账号系统。
 - **日期无时刻**：沿用 YYYY-MM-DD；不处理时区/提醒；提醒请用 DSH 自己的 schedule 能力。
 - **详情模型简单**：详情是任务行下的缩进文本；嵌套 checkbox 不单独解析；任务正文里的代码块若包含顶层 `- [ ]` 行会被当作任务（MVP 不解析围栏代码）。
@@ -362,7 +411,7 @@ npm run check       # 以上三步依次执行
 
 ## Roadmap
 
-- 在真实 DSH 0.3.x profile 做一次安装/卸载/重载冒烟并记录截图与版本矩阵；
+- 在 DSH 0.4.0-rc.1 及后续版本逐项回归面板读写交互，补充 Linux/macOS 桌面端验收与版本矩阵；
 - 可选「隐藏已完成」「按优先级/截止排序切换」「搜索」；
 - 按需增加 Obsidian Tasks 查询块模板（先核对目标 Tasks 版本语法）；
 - 客户端组件级测试（jsdom + Testing Library）与可访问性检查；

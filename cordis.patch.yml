@@ -1,10 +1,15 @@
 # dsh-obsidian-todo bundle patch.
-# 1) 把本包加入 DSH profile 的依赖与 dsh.profile.bundles 后，DSH 会读取本文件；
-# 2) 修改下面的 vaultPath 或 notePath 指向你的 Obsidian 待办笔记。
-#    二者至少填一个：vaultPath 是库根目录；只填 vaultPath 时默认使用库内
-#    "DSH待办.md"。notePath 可以是绝对路径，也可以相对 vaultPath。
-#    也可以用环境变量 DSH_OBSIDIAN_TODO_FILE（优先级：notePath > 环境变量 >
-#    vaultPath + DSH待办.md）。示例路径是占位符，请替换成自己的。
+#
+# 普通用户不需要改本文件：运行 `node src/cli/setup.js --vault "<Obsidian 库根>" --note "<库内路径>.md" --init`
+# （或已 npm link 时的 `dsh-todo-setup ...`），绑定写入 ~/.dsh/obsidian-todo.json，
+# 重新运行即可改绑；重启 DSH 后生效。本文件保持空占位，不含任何个人路径。
+#
+# 高级部署才在 profile 自己的 cordis.patch.yml 里覆盖同 id 行的 config 非空字段：
+#   vaultPath    Obsidian 库根目录（绝对路径）
+#   notePath     笔记路径：相对 vaultPath，或绝对路径；只填 vaultPath 时用库内 DSH待办.md
+#   backupRetention  备份保留份数，默认 20
+# 非空字段逐键优先于用户配置；这里的空字符串占位不会覆盖用户配置。
+# 环境变量 DSH_OBSIDIAN_TODO_FILE 仅在 notePath 为空时生效。
 - insert:
     - id: dsh-obsidian-todo
       name: dsh-obsidian-todo

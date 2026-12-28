@@ -1,6 +1,8 @@
-# 把下面两行填进你安装后的 dsh-obsidian-todo bundle 的 cordis.patch.yml config 中。
-# 至少填一个：只填 vaultPath 时使用库内 DSH待办.md；notePath 可绝对或相对 vaultPath。
-# 示例路径是占位符，不要原样照抄。
+# 高级部署示例：把下面这段 config 写进 DSH profile 自己的 cordis.patch.yml，
+# 按 id 覆盖 dsh-obsidian-todo 行。普通用户不需要改它——用用户级配置即可：
+#   node src/cli/setup.js --vault "<Obsidian 库根>" --note "我的待办.md" --init
+#   （绑定写入 ~/.dsh/obsidian-todo.json，重启 DSH 后生效；改绑重跑即可）
+# 注意：非空字段会逐键覆盖用户配置；示例路径是占位符，不要原样照抄。
 vaultPath: "/home/you/Documents/Obsidian/MyVault"
 notePath: "我的待办.md"
 # 可选：

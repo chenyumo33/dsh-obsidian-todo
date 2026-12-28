@@ -7,8 +7,9 @@
 ## [0.3.0] - 2026-12-28
 
 - 新增 `dsh-todo-setup`：一键把插件绑定到指定 Obsidian 库/笔记，写入仅当前用户可见的 `~/.dsh/obsidian-todo.json`（可用 `DSH_OBSIDIAN_TODO_CONFIG` 改位置），支持 `--vault` + `--note`、`--file`、`--init`、`--show`；目标文件不存在时可直接初始化。重新运行即可改绑，不修改仓库、不把个人路径提交到 GitHub。
-- DSH host 启动时读取用户配置；仓库/bundle 的 `cordis.patch.yml` 留空占位，显式非空配置仍优先，环境变量 `DSH_OBSIDIAN_TODO_FILE` 仍可覆盖（按已有解析优先级）。包更新/re-pack/reinstall 不再丢用户绑定。
-- 文档新增公开使用/配置指引；测试增至 89。
+- DSH host 启动时读取用户配置；仓库/bundle 的 `cordis.patch.yml` 留空占位，显式非空字段仍逐键覆盖用户配置，环境变量 `DSH_OBSIDIAN_TODO_FILE` 按解析优先级回退。包更新/re-pack/reinstall 不再丢用户绑定。
+- 收紧 `dsh-todo-setup` 的输入校验：`--vault` 必须是已存在目录；目标笔记必须已存在或由 `--init` 创建；`--init` 对已存在笔记不覆盖且不报错；只给 `--vault` 时重置为库内默认笔记 `DSH待办.md`；拒绝 `--vault`/`--file` 同用、空值、越出 vault 的 `--note`、编码不受支持的笔记。任何失败都不写入/不改动已有用户配置。`--show` 增加生效文件是否存在、环境变量的显示。测试增至 **94**（新增 setup CLI 与 Host 配置优先级用例）。
+- 文档补齐公开发布信息：DSH Desktop 0.4.0-rc.1 加载实测（Host 路由已注册、侧栏「待办」入口可见）、`dsh plugin --profile desktop add <tgz>` 安装步骤（在隔离 `DSH_HOME` 实测自动登记 bundle）、0.3.0-rc.5 完整验收范围与未验证边界；删除过时的「未在 live DSH 装载 / 未人工验收」声明与个人环境描述，示例路径统一为占位符。
 
 ## [0.2.1] - 2026-12-28
 
@@ -19,8 +20,8 @@
 - 新增 `dsh-todo-sync-diary`（`src/cli/sync-diary.js`）：把总待办的今日/逾期任务投影进真实日记，默认 dry-run；`--write` 才写。写前按日记路径时间戳备份、CAS 防并发覆盖、原子写、写后读回校验；已有 marker 只替换标记区，无 marker 时可锚定 `## 今日待办` 标题下方插入。
 - 新增纯函数 `insertProjectionUnderHeading` 与 `syncDiaryProjection` 并从包根导出。
 - 新增 `tests/diary-sync.test.js` 6 条：插入位置/保留原文、dry-run 不改文件、写盘备份/幂等、改标题后替换不影响修改区、坏标记 fail-closed、路径校验；全套 **85/85**。
-- 真实日记首次接入：2026-12-26 日记 `## 今日待办` 已写入唯一投影区（维普任务 wikilink），迁移了两条总待办里的 literal 重复项；保留生活例行/自护 literal。
-- 晚间例行 prompt 增补第 7.1 步：plan 写盘成功后调用本工具刷新投影；模板与 `schedule.json` 已更新（激活需宿主重启）。
+- 维护者已在本机真实日记接入唯一投影区（具体内容与路径不随仓库公开）；仓库测试只用临时目录。
+- 晚间例行接入方式见 `docs/diary-integration.md`；工具本身不修改任何例行脚本。
 
 ## [0.1.0] - 2026-12-26
 
@@ -40,13 +41,16 @@
 ### Verification status
 
 - 核心库、CLI、Host HTTP 适配器和客户端 bundle 构建：已在本机实际运行测试。
-- **未在 live DSH profile 装载验证**：本版本未修改真实 profile，未重启 DSH，也没有真实右侧栏截图。DSH 侧依据本机 0.3.0-rc.5 安装包中的公开扩展接口实现，详见 [docs/dsh-plugin.md](docs/dsh-plugin.md)。
-- 客户端组件已在本机 Chromium 的 mock 页面中用真实 bundle + Host API 做过自动化交互冒烟（添加、编辑、勾选、移除/撤销、ID 修复、浅/深主题预览），预览图见 [docs/assets](docs/assets/)；这不等同于 DSH 壳内验收。
+- **0.1.0 当时未在 live DSH profile 装载验证**（历史状态；0.3.0 周期已在 Windows 11 + DSH Desktop 0.3.0-rc.5 完成真实安装与右侧栏验收，0.4.0-rc.1 完成加载复核，详见 [docs/dsh-plugin.md](docs/dsh-plugin.md)）。
+- 客户端组件已在本机 Chromium 的 mock 页面中用真实 bundle + Host API 做过自动化交互冒烟（添加、编辑、勾选、移除/撤销、ID 修复、浅/深主题预览），预览图见 [docs/assets](docs/assets/)；这不等同于 DSH 壳内截图。
 
 ### Fixed
 
 - 关闭 `watchTodoFile` 后，不再把已经发出的轮询结果回调给调用方。
 - Windows 上并发读者短暂占用目标文件导致 `rename` 报 `EPERM/EBUSY/EACCES` 时按递增退避重试，持续失败仍保留原文件并清理临时文件。
 
-[Unreleased]: https://github.com/chenyumo33/dsh-obsidian-todo/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/chenyumo33/dsh-obsidian-todo/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/chenyumo33/dsh-obsidian-todo/releases/tag/v0.3.0
+[0.2.1]: https://github.com/chenyumo33/dsh-obsidian-todo/compare/v0.2.0...v0.2.1
+[0.2.0]: https://github.com/chenyumo33/dsh-obsidian-todo/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/chenyumo33/dsh-obsidian-todo/releases/tag/v0.1.0
