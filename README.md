@@ -12,8 +12,6 @@
 |---|---|
 | ![浅色主题待办面板](docs/assets/panel-light.png) | ![深色主题待办面板](docs/assets/panel-dark.png) |
 
-（截图是本地 Chromium 里拿真实客户端产物和 Host API 跑的 mock 页面，不是 DSH 窗口里的截图。）
-
 ## 能做什么
 
 - DSH 右侧栏的「待办」面板能快速添加任务，按全部 / 今日 / 已完成筛选，点开改详情、计划与截止日期、优先级，也能勾选、归档和撤销。Obsidian 里改了同一篇笔记，面板 4 秒内跟上；保存时撞上外部修改会保留草稿。
@@ -27,29 +25,26 @@
 
 要求 Node.js ≥ 22 和 DSH Desktop。Windows 11 + DSH Desktop 0.3.0-rc.5 跑过完整流程；0.4.0-rc.1 只验证了能加载，面板交互没有逐项重测。Linux/macOS 桌面端没测过。
 
+两步（PowerShell）：
+
 ```powershell
-git clone https://github.com/chenyumo33/dsh-obsidian-todo.git
-cd dsh-obsidian-todo
-npm ci
-npm run check
-npm pack                      # 生成 dsh-obsidian-todo-0.3.0.tgz
+# 1) 从 GitHub 装进桌面端 profile（自动登记 bundle，不需要 clone / npm pack）
+dsh plugin --profile desktop add github:chenyumo33/dsh-obsidian-todo
 
-# 1) 装进桌面端使用的 profile（默认名 desktop）
-dsh plugin --profile desktop add "<绝对路径>\dsh-obsidian-todo-0.3.0.tgz"
-
-# 2) 绑定你的 Obsidian 笔记（目标不存在就加 --init 创建）
-node src/cli/setup.js --vault "<Obsidian 库根目录>" --note "待办/我的待办.md" --init
-node src/cli/setup.js --show
+# 2) 绑定你的 Obsidian 笔记（笔记不存在就加 --init 创建）
+dsh plugin --profile desktop exec dsh-todo-setup --vault "<你的 Obsidian 库根目录>" --note "待办/我的待办.md" --init
+dsh plugin --profile desktop exec dsh-todo-setup --show
 
 # 3) 重启 DSH Desktop，打开右侧栏「待办」或侧栏底部的「待办」入口
 ```
 
-- `dsh` 不在 PATH？用 DSH 安装目录下的 `resources\runtime\cli\bin\dsh.cmd`。
-- 没有 `dsh plugin` 的旧版本（如 0.3.0-rc.5）按 [docs/dsh-plugin.md](docs/dsh-plugin.md) 的手工步骤安装，装好后同样执行第 2–3 步。
+- `dsh` 不在 PATH？把上面几行开头的 `dsh` 换成 DSH 安装目录下的 `resources\runtime\cli\bin\dsh.cmd`。
+- 想固定版本：`github:chenyumo33/dsh-obsidian-todo#v0.3.0`。
+- 离线/开发：`git clone` 后 `npm ci && npm run check && npm pack`，再 `dsh plugin --profile desktop add "<tgz 路径>"`，绑定命令换成 `node src/cli/setup.js ...`。没有 `dsh plugin` 的旧版本（如 0.3.0-rc.5）和手工装法见 [docs/dsh-plugin.md](docs/dsh-plugin.md)。
 
 ## 绑定你的 Obsidian 笔记
 
-绑定配置存在用户主目录里，仓库和 npm 包都不带它：
+装好插件后（见上一节），不用留在仓库目录，直接用 `dsh plugin --profile desktop exec dsh-todo-setup ...` 就能绑定。配置存在用户主目录里，仓库和 npm 包都不带它：
 
 ```text
 ~/.dsh/obsidian-todo.json      （Windows：C:\Users\<你>\.dsh\obsidian-todo.json）
@@ -63,20 +58,21 @@ node src/cli/setup.js --show
 ```
 
 - `vaultPath`：Obsidian 库根目录（绝对路径）；`notePath`：库内相对路径，或绝对路径；只有 `vaultPath` 时默认使用库内 `DSH待办.md`。
-- 常用命令都在仓库目录里执行。`npm link` 过的可以直接敲 `dsh-todo-setup`；没 link 就用 `node src/cli/setup.js`，效果一样：
+- 常用命令：
 
-  ```bash
+  ```powershell
   # 绑定已有笔记
-  node src/cli/setup.js --vault "<库根>" --note "待办/我的待办.md"
+  dsh plugin --profile desktop exec dsh-todo-setup --vault "<库根>" --note "待办/我的待办.md"
   # 没有这篇笔记：--init 创建初始待办（已有笔记不覆盖）
-  node src/cli/setup.js --vault "<库根>" --note "待办/我的待办.md" --init
-  # 只给 vault：默认库内 DSH待办.md
-  node src/cli/setup.js --vault "<库根>" --init
-  # 直接给单篇笔记（相对路径按当前目录解析，存为绝对路径）
-  node src/cli/setup.js --file "<绝对路径>/待办/我的待办.md" --init
+  dsh plugin --profile desktop exec dsh-todo-setup --vault "<库根>" --note "待办/我的待办.md" --init
+  # 更省事：只给 vault 默认用库内 DSH待办.md；只有一篇笔记时直接给 --file
+  dsh plugin --profile desktop exec dsh-todo-setup --vault "<库根>" --init
+  dsh plugin --profile desktop exec dsh-todo-setup --file "<笔记绝对路径>" --init
   # 查看当前绑定（不写任何文件）
-  node src/cli/setup.js --show
+  dsh plugin --profile desktop exec dsh-todo-setup --show
   ```
+
+  在仓库目录里或 `npm link` 过，也可以直接 `node src/cli/setup.js ...` / `dsh-todo-setup ...`，参数相同。
 
 - Host 只在启动时读配置，所以跑完 setup 要重启 DSH。之后在 Obsidian 里改同一篇笔记，面板 4 秒内就能看到；换笔记就重跑 setup 指向新文件，再重启一次。
 - setup 会先检查输入：`--vault` 得是已存在的目录，相对 `--note` 不能跑出库外，目标笔记必须能读、而且存在（除非加 `--init` 创建），`--vault` 和 `--file` 只能给一个。哪一步没过都不会写配置，原来那份保持原样。

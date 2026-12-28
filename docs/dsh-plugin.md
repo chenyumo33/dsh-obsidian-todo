@@ -352,9 +352,24 @@ ctx.slots.register(
 
 ## 在 DSH 中安装
 
-> **已实测的两种路径**：DSH Desktop 0.4.0-rc.1 自带 `dsh plugin` 命令，2026-12-28 在隔离的 `DSH_HOME` 里实测 `dsh plugin --profile demo add <tgz>` 可自动登记 bundle，`dsh --profile demo --dump-config` 输出中出现 `# == dsh-obsidian-todo` 层；Windows 11 + DSH Desktop 0.3.0-rc.5 则按早期手工方式装入 `desktop` profile 并完成 live 验收。本包的 `dsh` 声明（`dsh.bundle.patch` 指向 `cordis.patch.yml`，`dsh.client` 指向 `lib/client.js`）在两条路径下相同。
+> **已实测的三种路径**：DSH Desktop 0.4.0-rc.1 自带 `dsh plugin` 命令，2026-12-28 在隔离的 `DSH_HOME` 里实测 `dsh plugin --profile demo add github:chenyumo33/dsh-obsidian-todo` 与 `add <tgz>` 都会自动登记 bundle，`--dump-config` 输出中出现 `# == dsh-obsidian-todo` 层；`exec dsh-todo-setup ...` 也能直接绑定笔记。Windows 11 + DSH Desktop 0.3.0-rc.5 则按早期手工方式装入 `desktop` profile 并完成 live 验收。本包的 `dsh` 声明（`dsh.bundle.patch` 指向 `cordis.patch.yml`，`dsh.client` 指向 `lib/client.js`）在各条路径下相同。
 
-### 推荐：`dsh plugin`（DSH Desktop 0.4.0-rc.1 实测可用）
+### 最省事：从 GitHub 直接装（0.4.0-rc.1 隔离 `DSH_HOME` 实测）
+
+1. 找到 `dsh` 命令：DSH Desktop 自带启动器 `<DSH 安装目录>\resources\runtime\cli\bin\dsh.cmd`（Windows；不在 PATH 就用完整路径）。`dsh plugin --help` 会说明它把剩余参数转发给 profile 目录里的 pnpm。
+2. 建议先退出 DSH Desktop，然后两条命令完成安装与绑定（想固定版本用 `github:chenyumo33/dsh-obsidian-todo#v0.3.0`）：
+
+   ```powershell
+   dsh plugin --profile desktop add github:chenyumo33/dsh-obsidian-todo
+   dsh plugin --profile desktop exec dsh-todo-setup --vault "<你的库根>" --note "待办/我的待办.md" --init
+   dsh plugin --profile desktop exec dsh-todo-setup --show
+   ```
+
+   实测：`add github:...` 在隔离的 `demo` profile 里自动写入 `dependencies` 与 `dsh.profile.bundles`（含 `lib/client.js`，无需 clone / npm pack）；`exec dsh-todo-setup --vault ... --note ... --init` 与 `--show` 均 exit 0，生成配置与初始笔记。
+3. 重新启动 DSH Desktop。打开右侧栏的「待办」页，或点侧栏底部的「待办」入口；应能看到刚绑定的笔记内容。之后在 Obsidian 里直接改同一篇笔记，面板 4 秒内同步；手写 `- [ ] 标题` 缺少的 block id 由 Host 轮询 `/list` 自动补。
+4. 改绑：重跑第 2 步的 `exec dsh-todo-setup` 指向新笔记，再重启 DSH。
+
+### 本地 tgz：`dsh plugin`（离线/开发；DSH Desktop 0.4.0-rc.1 实测可用）
 
 1. 在仓库目录构建并打包：
 
@@ -379,7 +394,7 @@ ctx.slots.register(
    ```
 
    输出中应出现 `# == dsh-obsidian-todo` 层，内含 `id: dsh-obsidian-todo` 与空的 `vaultPath` / `notePath` 占位。
-4. 写用户级绑定（不需要改已安装包里的任何文件）：
+4. 写用户级绑定（不需要改已安装包里的任何文件；也可以像上一节那样用 `dsh plugin --profile desktop exec dsh-todo-setup ...`）：
 
    ```bash
    node src/cli/setup.js --vault "<你的库根>" --note "待办/我的待办.md" --init
@@ -394,7 +409,7 @@ ctx.slots.register(
 1. 同上：`npm ci && npm run check && npm pack` 得到 `dsh-obsidian-todo-0.3.0.tgz`，解包到 `<dsh-home>/bundles/dsh-obsidian-todo`（Windows `<dsh-home>` 为 `C:\Users\<你>\.dsh`）。
 2. 让包成为 DSH profile 可解析的依赖：在 profile 的 `node_modules` 下建 `dsh-obsidian-todo` Junction/符号链接指向 bundles 副本，profile `package.json` 的 `dependencies` 写 `link:` 路径，并把名称加入 `dsh.profile.bundles`。DSH 0.3.0-rc.5 上用 `pnpm install --offline` 可能因其他依赖缺 tarball 失败，所以手工链接是当时最稳的路径。
 3. profile 的 `dsh.profile.bundles` 加入 `dsh-obsidian-todo` 后，DSH 的 bundle 加载器会读取包内 `dsh.bundle.patch` 指向的 `cordis.patch.yml`，把 Host 插件行插入 loader 树；`dsh.client` 声明会被 `dsh-client-modules` 识别并提供 `./client`。
-4. 同推荐路径的第 4–6 步：`node src/cli/setup.js ...` 写用户级绑定 → 重启 DSH → 打开右侧栏「待办」。
+4. 同「本地 tgz」一节的第 4–6 步：`node src/cli/setup.js ...` 写用户级绑定 → 重启 DSH → 打开右侧栏「待办」。
 
 本包没有自定义安装器，也不会去改写 profile。
 
