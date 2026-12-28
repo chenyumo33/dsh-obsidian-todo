@@ -106,6 +106,7 @@ node src/cli/setup.js --show
 - `--vault` 必须是已存在的库根目录；`--note` 是相对库内的笔记路径（也可是绝对路径），相对 `--note` 必须留在库内。
 - 只给 `--vault` 时重置为该库的默认笔记 `defaultNoteName`（默认 `DSH待办.md`），不会沿用上一次别的库的 `notePath`。
 - `--file "<路径>"` 可直接指定单篇笔记（相对路径按当前目录解析，保存为绝对路径并移除 `vaultPath`）。
+- Windows 图形选择：`dsh-todo-setup --gui`（或 `node src/cli/setup.js --gui`，已安装时 `dsh plugin --profile desktop exec dsh-todo-setup --gui`）弹出文件夹/文件对话框：先选库根目录，再选已有 `.md`；取消选文件时可选择在库里新建 `DSH待办.md`；取消不改任何配置。
 - 目标笔记必须已存在，否则加 `--init`：不存在则创建初始待办（含缺失上级目录），已存在则**不覆盖**并直接绑定。
 - 校验失败（目录不存在、笔记不存在/不是文件/编码格式不受支持、`--vault` 与 `--file` 同用等）以退出码 1 结束，**不会写入或改动已有配置**；重新运行 setup 即改绑；`--show` 打印配置文件、保存的字段、生效笔记及其是否存在。
 - DSH Host 启动时读取该文件；仓库/压缩包中自带的 `cordis.patch.yml` 是空占位，**不含任何真实路径**。用户配置不在 Git 仓库里，更新包不会丢。

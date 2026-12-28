@@ -39,6 +39,7 @@ dsh plugin --profile desktop exec dsh-todo-setup --show
 ```
 
 - `dsh` 不在 PATH？把上面几行开头的 `dsh` 换成 DSH 安装目录下的 `resources\runtime\cli\bin\dsh.cmd`。
+- 不想敲路径？Windows 上用 `dsh plugin --profile desktop exec dsh-todo-setup --gui` 弹出对话框：先选 Obsidian 库根目录，再选库里已有的 `.md`；在选文件那步取消，会问你要不要在库里新建 `DSH待办.md`。取消不动任何配置。
 - 想固定版本：`github:chenyumo33/dsh-obsidian-todo#v0.3.0`。
 - 离线/开发：`git clone` 后 `npm ci && npm run check && npm pack`，再 `dsh plugin --profile desktop add "<tgz 路径>"`，绑定命令换成 `node src/cli/setup.js ...`。没有 `dsh plugin` 的旧版本（如 0.3.0-rc.5）和手工装法见 [docs/dsh-plugin.md](docs/dsh-plugin.md)。
 
@@ -61,6 +62,8 @@ dsh plugin --profile desktop exec dsh-todo-setup --show
 - 常用命令：
 
   ```powershell
+  # Windows 图形选择：先选库目录，再选已有笔记；取消选文件可新建库内 DSH待办.md
+  dsh plugin --profile desktop exec dsh-todo-setup --gui
   # 绑定已有笔记
   dsh plugin --profile desktop exec dsh-todo-setup --vault "<库根>" --note "待办/我的待办.md"
   # 没有这篇笔记：--init 创建初始待办（已有笔记不覆盖）

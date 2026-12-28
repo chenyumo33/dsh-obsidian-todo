@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 新增 Windows 图形选择：`dsh-todo-setup --gui` 弹出系统文件夹/文件对话框（先选 Obsidian 库根目录，再选库里已有 `.md`；取消选文件可选择在库内新建 `DSH待办.md`；取消不改配置）。实现：`src/cli/setup.js` 调 `src/cli/setup-gui.ps1`（PowerShell 5.1 STA、UTF-8 BOM/CRLF、只输出一行 JSON），选择结果仍走原有校验流程。
+
 ## [0.3.0] - 2026-12-28
 
 - 新增 `dsh-todo-setup`：一键把插件绑定到指定 Obsidian 库/笔记，写入仅当前用户可见的 `~/.dsh/obsidian-todo.json`（可用 `DSH_OBSIDIAN_TODO_CONFIG` 改位置），支持 `--vault` + `--note`、`--file`、`--init`、`--show`；目标文件不存在时可直接初始化。重新运行即可改绑，不修改仓库、不把个人路径提交到 GitHub。

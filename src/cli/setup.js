@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { initTodoFile, readTodoFile } from '../core/store.js';
 import { isTodoError } from '../core/errors.js';
 import { resolveTodoConfig, resolveUserPath } from '../config.js';
@@ -14,12 +16,14 @@ function usage() {
     '用法：',
     '  dsh-todo-setup --vault "<Obsidian 库根目录>" [--note "<库内相对路径.md>"] [--init]',
     '  dsh-todo-setup --file "<待办笔记路径.md>" [--init]',
+    '  dsh-todo-setup --gui            （Windows）弹出对话框：先选库目录，再选已有笔记或新建 DSH待办.md',
     '  dsh-todo-setup --show',
     '',
     '写入仅属于当前用户的配置：~/.dsh/obsidian-todo.json（可用 DSH_OBSIDIAN_TODO_CONFIG 改位置）。',
     '--vault 是已存在的 Obsidian 库目录；只给 --vault 时重置为库内 DSH待办.md。',
     '--note 是相对库根的笔记路径（也可写绝对路径）；目标笔记必须已存在。',
     '--file 直接指定单篇笔记（相对路径按当前目录解析，存为绝对路径）。',
+    '--gui 仅 Windows：用系统对话框选择，参数等价于 --vault/--note 或 --file；取消不改任何配置。',
     '--init 在目标笔记不存在时创建初始待办笔记；已有笔记不会被覆盖。',
     '重新运行本命令并给新路径即可改绑；--show 查看当前解析结果且不写任何文件。',
     '校验或初始化失败时不会写入/改动用户配置；配置在重启 DSH 后生效。',
@@ -27,12 +31,13 @@ function usage() {
 }
 
 function parse(argv) {
-  const out = { init: false, show: false, json: false, help: false };
+  const out = { init: false, show: false, json: false, help: false, gui: false };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--init') out.init = true;
     else if (a === '--show') out.show = true;
     else if (a === '--json') out.json = true;
+    else if (a === '--gui') out.gui = true;
     else if (a === '--help' || a === '-h') out.help = true;
     else if (['--vault', '--note', '--file', '--default-note'].includes(a)) {
       if (i + 1 >= argv.length || argv[i + 1].startsWith('--')) throw new Error(`${a} 需要一个值`);
@@ -60,11 +65,88 @@ function errorText(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * Open the Windows folder/file picker (src/cli/setup-gui.ps1) and return its
+ * JSON choice: {cancelled:true} | {vault, create:true} | {vault, note} | {file}.
+ */
+function runGuiPicker(initialVault) {
+  if (process.platform !== 'win32') {
+    return Promise.reject(new Error('--gui 目前只支持 Windows（使用系统文件夹/文件对话框）。'));
+  }
+  const script = fileURLToPath(new URL('./setup-gui.ps1', import.meta.url));
+  const args = ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', script];
+  if (initialVault) args.push(initialVault);
+  return new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = spawn('powershell.exe', args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (error) {
+      reject(new Error(`无法启动图形选择对话框（powershell.exe）：${errorText(error)}`));
+      return;
+    }
+    const out = [];
+    const err = [];
+    child.stdout.on('data', (chunk) => out.push(chunk));
+    child.stderr.on('data', (chunk) => err.push(chunk));
+    child.once('error', (error) => reject(new Error(`无法启动图形选择对话框（powershell.exe）：${errorText(error)}`)));
+    child.once('close', (code) => {
+      const stdout = Buffer.concat(out).toString('utf8').trim();
+      const stderr = Buffer.concat(err).toString('utf8').trim();
+      if (code !== 0) {
+        reject(new Error(stderr || `图形选择对话框退出码 ${code}`));
+        return;
+      }
+      const line = stdout.split(/\r?\n/).map((value) => value.trim()).filter(Boolean).pop();
+      let parsed;
+      try {
+        parsed = JSON.parse(line ?? '');
+      } catch {
+        reject(new Error(`图形选择对话框输出无法解析：${stdout.slice(0, 200)}`));
+        return;
+      }
+      if (!parsed || typeof parsed !== 'object') {
+        reject(new Error('图形选择对话框输出无效。'));
+        return;
+      }
+      if (parsed.cancelled === true) { resolve({ cancelled: true }); return; }
+      if (typeof parsed.file === 'string' && parsed.file.trim() !== '') { resolve({ file: parsed.file }); return; }
+      if (typeof parsed.vault === 'string' && parsed.vault.trim() !== '') {
+        if (parsed.create === true) { resolve({ vault: parsed.vault, create: true }); return; }
+        if (typeof parsed.note === 'string' && parsed.note.trim() !== '') {
+          resolve({ vault: parsed.vault, note: parsed.note });
+          return;
+        }
+      }
+      reject(new Error('图形选择对话框返回了不完整的选择。'));
+    });
+  });
+}
+
 async function main() {
   try {
     const a = parse(process.argv.slice(2));
     const cwd = process.cwd();
     if (a.help) { console.log(usage()); return 0; }
+    if (a.gui) {
+      if (a.show) throw new Error('--gui 不能与 --show 一起使用。');
+      if (a.vault !== undefined || a.file !== undefined || a.note !== undefined || a['default-note'] !== undefined) {
+        throw new Error('--gui 不能与 --vault/--note/--file/--default-note 一起使用。');
+      }
+      const before = readUserConfig();
+      const picked = await runGuiPicker(typeof before.vaultPath === 'string' ? before.vaultPath : undefined);
+      if (picked.cancelled) {
+        if (a.json) console.log(JSON.stringify({ ok: true, cancelled: true }));
+        else console.log('已取消，未修改配置。');
+        return 0;
+      }
+      if (typeof picked.file === 'string') {
+        a.file = picked.file;
+      } else {
+        a.vault = picked.vault;
+        if (picked.create === true) a.init = true;
+        else a.note = picked.note;
+      }
+    }
     if (a.show) {
       const saved = readUserConfig();
       const envFile = typeof process.env.DSH_OBSIDIAN_TODO_FILE === 'string' && process.env.DSH_OBSIDIAN_TODO_FILE.trim() !== ''
