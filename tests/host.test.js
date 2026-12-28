@@ -158,10 +158,14 @@ test('DSH host entry registers one required auth prefix route with WebServer', a
 
 test('DSH host entry stays loaded when unconfigured and reports NOT_CONFIGURED', async (t) => {
   const saved = process.env.DSH_OBSIDIAN_TODO_FILE;
+  const savedConfig = process.env.DSH_OBSIDIAN_TODO_CONFIG;
   delete process.env.DSH_OBSIDIAN_TODO_FILE;
+  process.env.DSH_OBSIDIAN_TODO_CONFIG = path.join(os.tmpdir(), 'dsh-todo-missing-config-for-test.json');
   t.after(() => {
     if (saved !== undefined) process.env.DSH_OBSIDIAN_TODO_FILE = saved;
     else delete process.env.DSH_OBSIDIAN_TODO_FILE;
+    if (savedConfig !== undefined) process.env.DSH_OBSIDIAN_TODO_CONFIG = savedConfig;
+    else delete process.env.DSH_OBSIDIAN_TODO_CONFIG;
   });
   let route;
   applyHost(

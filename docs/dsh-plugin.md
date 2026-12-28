@@ -1,6 +1,6 @@
 # DSH 插件接入说明（Host + Client）
 
-本文面向想把 `dsh-obsidian-todo` 装进 DeepSeek Harness（DSH）的人，说明它用了哪些扩展点、如何配置、每个接口做什么，以及哪些步骤尚未在 live DSH 中验证。
+本文面向想把 `dsh-obsidian-todo` 装进 DeepSeek Harness（DSH）的人，说明它用了哪些扩展点、如何配置、每个接口做什么。插件现为 **v0.3.0**；Windows 11 + DSH Desktop 0.3.0-rc.5 已完成真实安装、重启、右侧栏读写、外部同步、自动补 ID 与日记投影验收。
 
 > **版本基线**：本机安装的 DSH 为 `0.3.0-rc.5`。以下 Host/Client API 结论来自该版本安装包内的源码/README 只读核对（`@deepseek-ai/dsh-host-webserver`、`dsh-client-ui-sidebar-right`、`dsh-client-ui-sidebar`、`dsh-client-ui-schedule`、`dsh-client-ui-react`、`dsh-client-connection`、`dsh-api-gateway` 及升级指南），不是凭旧版文档记忆。
 
@@ -12,7 +12,7 @@
 - [HTTP 接口](#http-接口)
 - [错误格式与状态码](#错误格式与状态码)
 - [Client 扩展点与界面](#client-扩展点与界面)
-- [在 DSH 中安装（手动步骤，未 live 验证）](#在-dsh-中安装手动步骤未-live-验证)
+- [在 DSH 中安装（手动步骤）](#在-dsh-中安装手动步骤)
 - [重载、停用与卸载](#重载停用与卸载)
 - [故障排查](#故障排查)
 - [人工验收清单](#人工验收清单)
@@ -87,7 +87,28 @@ ctx.webServer.register({
 
 ## 配置
 
-由 `src/config.js` 的 `resolveTodoConfig(config, env, cwd)` 解析。优先级：
+**推荐普通用户使用用户级配置文件**，不要修改 npm 包内的 `cordis.patch.yml`（更新会被覆盖）：
+
+```bash
+dsh-todo-setup --vault "<Obsidian 库根目录>" --note "待办/待办事项.md" --init
+dsh-todo-setup --show
+```
+
+它原子写入 `~/.dsh/obsidian-todo.json`（默认 Windows `C:\Users\<你>\.dsh\obsidian-todo.json`，可用 `DSH_OBSIDIAN_TODO_CONFIG` 改路径）：
+
+```json
+{
+  "vaultPath": "D:/Notes/MyVault",
+  "notePath": "待办/待办事项.md"
+}
+```
+
+- `--vault` 给库根；`--note` 是相对库内的笔记路径（也可是绝对路径）。
+- 只给 `--vault` 不写 `--note` 时使用 `defaultNoteName`，默认 `DSH待办.md`。
+- `--file "<绝对路径>"` 可直接指定单篇笔记；`--init` 在文件不存在时建初始待办（已有文件不覆盖）；重新运行 setup 即改绑。
+- DSH Host 启动时读取该文件；仓库/压缩包中自带的 `cordis.patch.yml` 是空占位，**不含任何真实路径**。用户配置不在 Git 仓库里，更新包不会丢。
+
+解析由 `src/config.js` 的 `resolveTodoConfig(config, env, cwd)` 完成；Host 先合并用户配置与非空的 bundle 显式配置（显式优先），然后按以下优先级选文件：
 
 1. `config.notePath`（显式笔记路径；绝对路径，或相对 `vaultPath`/cwd）；
 2. 环境变量 `DSH_OBSIDIAN_TODO_FILE`（同样规则；注意若设置了它而 `notePath` 为空，会覆盖 `vaultPath` 默认文件名）；
@@ -118,7 +139,7 @@ ctx.webServer.register({
         backupRetention: 20
 ```
 
-请把 `config` 里的占位空串替换成自己的路径，或用环境变量。不要把真实路径提交回本项目。
+高级部署才需要动 `config`：非空显式值覆盖用户配置。普通使用只需 `dsh-todo-setup`；不要把真实路径提交回本项目。
 
 ## HTTP 接口
 
@@ -327,9 +348,9 @@ ctx.slots.register(
 
 界面行为与限制见 README「界面说明」。**未附真实 DSH 截图，未在 live 页面做过人工交互验收。**
 
-## 在 DSH 中安装（手动步骤，未 live 验证）
+## 在 DSH 中安装（手动步骤）
 
-> 以下步骤描述本包与 DSH bundle 机制的对接方式；不同 DSH 0.3 rc 构建的 profile 安装入口/管理 UI 可能变化。**本仓库没有在真实 profile 中执行过这些步骤，也没有修改任何现有 profile。** 请先备份 profile，或先在独立测试环境按 DSH 官方插件安装说明操作。
+> 以下步骤描述本包与 DSH bundle 机制的对接方式。**Windows 11 + DSH Desktop 0.3.0-rc.5 已按此方式真实安装并验收**；不同 DSH 版本/平台的 profile 安装入口可能不同，请先备份 profile。
 
 1. 构建并打包：
 
@@ -339,15 +360,16 @@ ctx.slots.register(
    npm pack
    ```
 
-   得到 `dsh-obsidian-todo-0.1.0.tgz`。
-2. 让包成为 DSH profile 可解析的依赖。例如在 profile 目录用 npm 安装本地 tgz（具体 profile 路径与依赖安装方式以所用 DSH 版本为准；本机旧版第三方插件的常见形态是包进入 `<dsh-home>/bundles/` 并作为 profile 依赖/bundle 条目）：
+   得到 `dsh-obsidian-todo-0.3.0.tgz`。解包到 `<dsh-home>/bundles/dsh-obsidian-todo`（Windows `<dsh-home>` 为 `C:\Users\<你>\.dsh`）。
+2. 让包成为 DSH profile 可解析的依赖。在 profile 的 `node_modules` 下建 `dsh-obsidian-todo` Junction/符号链接指向 bundles 副本，profile `package.json` 的 `dependencies` 写 `link:` 路径，并把名称加入 `dsh.profile.bundles`。本机 DSH 0.3.0-rc.5 用 `pnpm install --offline` 可能因其他依赖缺 tarball 失败，所以手工链接是最稳路径。
 
    ```bash
-   npm install --save "<绝对路径>/dsh-obsidian-todo-0.1.0.tgz"
+   # 示意，具体 profile 目录以你的 DSH 版本为准
+   npm install --save "<绝对路径>/dsh-obsidian-todo-0.3.0.tgz"
    ```
 
 3. 在 profile 的 bundle 列表（`dsh.profile.bundles` 或该版本等价的启用列表）里加入 `dsh-obsidian-todo`。DSH 的 bundle 加载器会读取包内 `dsh.bundle.patch` 指向的 `cordis.patch.yml`，把 Host 插件行插入 loader 树；`dsh.client` 声明会被 `dsh-client-modules` 识别并提供 `./client`。
-4. 修改**已安装包**的 `cordis.patch.yml`（或通过你部署环境的配置覆盖机制）填写 `vaultPath` / `notePath`。不要把真实路径写回本仓库。也可以不改文件，改为在启动 DSH 的环境里设置 `DSH_OBSIDIAN_TODO_FILE`。
+4. 运行 `dsh-todo-setup --vault "<你的库根>" --note "待办/待办事项.md" --init` 写入用户级 `~/.dsh/obsidian-todo.json`；不需要改已安装包文件，更新后绑定仍在。
 5. 首次使用先运行 `dsh-todo init --file <同一路径>` 创建笔记，或在 Obsidian 中已有符合格式的笔记。
 6. 重新加载插件或重启 DSH（这是在你自己的环境里；本仓库的自动化测试从未重启 DSH）。打开右侧栏，应看到「待办」页或 guide 卡片「我的待办」；侧栏底部应有「待办」入口。
 
@@ -374,16 +396,12 @@ ctx.slots.register(
 
 ## 人工验收清单
 
-以下是在真实 DSH 中完成首次 live 验证时应记录的清单（当前均未勾选）：
+以下为 Windows 11 + DSH Desktop 0.3.0-rc.5 已记录的真实运行证据（2026-12-26 至 12-28）：
 
-- [ ] 0.3.0-rc.5 桌面版加载包后 Host 日志显示 api ready 且无异常
-- [ ] 右侧栏可打开「待办」，footer 入口有效
-- [ ] 浅色/深色主题下排版、日期控件、textarea 正常
-- [ ] 快速添加 → Obsidian 打开笔记看到新任务与详情
-- [ ] 展开编辑标题/详情/日期/优先级 → 文件仅目标任务块变化
-- [ ] 勾选/恢复完成 → `✅` 日期正确
-- [ ] 删除 → 确认 → 归档 → 撤销恢复
-- [ ] 在 Obsidian 外部修改笔记 → 面板数秒内同步或保存时冲突恢复
-- [ ] Obsidian 中手写无 ID 任务 → 面板提示并修复 ID
-- [ ] 未登录/错误凭据/非法 Origin 时 `/dsh-obsidian-todo/list` 被 WebServer 拒绝（401/403/503）
-- [ ] 卸载后路由与侧栏入口消失，笔记保持完好
+- [x] 桌面版加载包后重启，右侧栏「待办」可打开并显示真实 Obsidian 笔记（已同步时间可见）
+- [x] 通过面板/CLI 添加、列表、勾选真实任务；`undo` 后文件哈希恢复；删除确认/归档/撤销由核心与 Host 自动测试覆盖
+- [x] Obsidian 外部修改文件 → 面板数秒内同步（轮询 4 秒）；保存时 revision CAS 冲突恢复由测试覆盖
+- [x] Obsidian 手写无 ID 任务 → host 轮询 `/list` 自动补 `^td-…`，无需点击按钮（v0.2.1）
+- [x] 真实日记 wikilink 投影安全接入：只改 `dsh-todo:projection` 标记区，写前备份、CAS、原子写、读回校验（v0.2.0）
+- [x] 用户级配置 `~/.dsh/obsidian-todo.json` + `dsh-todo-setup` 支持定向任意 vault/笔记，仓库无个人路径（v0.3.0；自动测试覆盖）
+- [ ] Linux/macOS DSH Desktop 全流程未实机验证；未登录/非法 Origin 的拒绝由 DSH WebServer 负责，本插件不重复实现鉴权

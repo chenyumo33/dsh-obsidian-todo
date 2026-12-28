@@ -14,6 +14,7 @@
 - [功能](#功能)
 - [架构](#架构)
 - [快速开始](#快速开始)
+- [配置：指向你的 Obsidian 笔记](#配置指向你的-obsidian-笔记)
 - [接入 Obsidian](#接入-obsidian)
 - [在 DSH 里加载](#在-dsh-里加载)
 - [界面说明](#界面说明)
@@ -102,7 +103,66 @@ node src/cli/index.js list --today --file notes/我的待办.md --date 2026-01-0
 node src/cli/index.js done <id> --file notes/我的待办.md
 ```
 
-`npm run check` 当前会运行 **87 条测试**（核心解析、块改写、ID/日期、今日视图、投影、日记同步、自动补 ID、文件并发/冲突/原子写失败/watch、CLI、Host HTTP、客户端产物）。
+`npm run check` 当前会运行 **89 条测试**（核心解析、块改写、ID/日期、今日视图、投影、日记同步、自动补 ID、用户配置/setup、文件并发/冲突/原子写失败/watch、CLI、Host HTTP、客户端产物）。
+
+## 配置：指向你的 Obsidian 笔记
+
+插件不把任何人的 vault 路径写进仓库；**每个使用者用一条命令绑定自己的笔记**。配置存在用户主目录，不在 GitHub、不在 npm 包里，也不会被下一次更新覆盖。
+
+### 推荐：用户级配置文件
+
+`npm link` 或安装 tgz 后（也可以直接 `node src/cli/setup.js ...`）：
+
+```bash
+# 绑定某个 Obsidian 库里已有的笔记（相对 vault 的路径）
+dsh-todo-setup --vault "<你的 Obsidian 库根目录>" --note "待办/待办事项.md"
+
+# 若还没有待办笔记：--init 会创建它（已有文件不会被覆盖）
+dsh-todo-setup --vault "<你的 Obsidian 库根目录>" --note "待办/待办事项.md" --init
+
+# 也可以直接给笔记绝对路径；--init 可选
+dsh-todo-setup --file "<绝对路径>/待办/待办事项.md" --init
+
+# 看看现在会读写哪一篇
+dsh-todo-setup --show
+```
+
+它写入：
+
+```text
+~/.dsh/obsidian-todo.json      （Windows：C:\Users\<你>\.dsh\obsidian-todo.json）
+```
+
+示例内容：
+
+```json
+{
+  "vaultPath": "D:/Notes/MyVault",
+  "notePath": "待办/待办事项.md"
+}
+```
+
+`vaultPath` 是 Obsidian 库根目录；`notePath` 是库内笔记的相对路径，也可写绝对路径。只写 `--vault` 时默认用库内 `DSH待办.md`。**重启 DSH 后生效**；要换另一篇笔记重新运行 `dsh-todo-setup ...` 再重启即可。这个设置只影响 DSH 待办面板读写哪篇笔记，不移动、不改写你的 vault 结构。
+
+### 其他方式与优先级
+
+其他部署方式：环境变量 `DSH_OBSIDIAN_TODO_FILE=<笔记绝对路径>`；或管理员在 bundle patch 的 `config.notePath` / `config.vaultPath` 中固定。解析规则：非空的显式 bundle 配置优先；其次是用户级/环境变量配置（`notePath` > `DSH_OBSIDIAN_TODO_FILE` > `vaultPath` + `defaultNoteName`）。仓库自带 [cordis.patch.yml](cordis.patch.yml) 只有空占位路径，因此**正常安装后没有额外配置时插件会加载但不绑定文件（显示配置指引），不会误读写别人的笔记**。
+
+用户配置文件路径可用 `DSH_OBSIDIAN_TODO_CONFIG=<json路径>` 覆盖（适合多环境或测试）。
+
+### 从 GitHub 安装到 DSH 的完整顺序
+
+```bash
+git clone https://github.com/<你的账号>/dsh-obsidian-todo.git
+cd dsh-obsidian-todo
+npm ci
+npm run check
+npm pack                       # 得到 dsh-obsidian-todo-0.3.0.tgz
+```
+
+1. 按 [docs/dsh-plugin.md](docs/dsh-plugin.md) 把 tgz 装到你的 DSH profile，并在 `dependencies` / `dsh.profile.bundles` 启用 `dsh-obsidian-todo`。不同 DSH 版本安装入口可能不同；DSH 0.3.0-rc.5 Windows 的手工 Junction 方式与已验收记录见该文档。
+2. `npm link` 或直接 `node src/cli/setup.js --vault ... --note ...` 写入用户配置。
+3. 重启 DSH，打开右侧栏「待办」。在 Obsidian 里直接改同一篇笔记，4 秒内自动同步；手写 `- [ ] 标题` 没有 block id 也会自动补。
 
 ## 接入 Obsidian
 
@@ -128,28 +188,26 @@ node src/cli/index.js done <id> --file notes/我的待办.md
 - Host：`ctx.webServer.register({ kind: 'prefix', path, auth: 'required', handler })`，由 DSH 的 `webserver/authorize` 完成来源校验与登录校验；
 - Client：`ctx.sidebarRightTabs.register(...)` + `ctx.slots.register({ name: 'sidebar.right.pane.tab', key })`，以及 `sidebar.footer.action` 入口。
 
-> **验证状态（如实标注）**：核心库、CLI、Host HTTP 适配器和客户端 bundle 已实际测试与构建通过；**没有把本包装进真实的 DSH profile，没有重启 DSH，也没有 live 右侧栏截图**。不同 DSH 小版本可能调整 profile 安装入口，请把 [docs/dsh-plugin.md](docs/dsh-plugin.md) 当作接入指南与核对清单，而不是「已实测一键安装」的承诺。
+> **验证状态（2026-12-28）**：本包已在真实 DSH Desktop **0.3.0-rc.5 / Windows 11** 装入、重启加载并在右侧栏验收：真实 Obsidian 笔记读写、勾选、撤销、外部改动数秒同步、手写任务自动补 ID、日记 wikilink 投影均有实际运行证据。核心库/CLI/Host/Client 共 89 条自动测试。不同 DSH 小版本或 Linux/macOS 桌面端的 profile 安装入口可能不同；[docs/dsh-plugin.md](docs/dsh-plugin.md) 提供接入步骤与排障，不保证每个版本都能一键安装。
 
 一般步骤：
 
 ```bash
 npm ci
 npm run build
-npm pack                     # 生成 dsh-obsidian-todo-0.1.0.tgz，用于本地安装
+npm pack                     # 生成 dsh-obsidian-todo-0.3.0.tgz，用于本地安装
 ```
 
 然后按 [docs/dsh-plugin.md](docs/dsh-plugin.md)：
 
 1. 把打包产物安装到 DSH profile 可解析的依赖中，并让 profile 的 bundle 列表启用 `dsh-obsidian-todo`；
-2. 在已安装 bundle 的 `cordis.patch.yml` 的 `config` 中填写：
+2. （推荐）用户级配置，不需要改包内文件：
 
-   ```yaml
-   vaultPath: "<你的 Obsidian 库路径>"
-   # 只填 vaultPath 时默认读写库内 DSH待办.md
-   notePath: "我的待办.md"   # 可选；也可以写绝对路径
+   ```bash
+   node src/cli/setup.js --vault "<你的 Obsidian 库路径>" --note "待办/待办事项.md" --init
    ```
 
-   也可以用环境变量 `DSH_OBSIDIAN_TODO_FILE`（优先级：`notePath` > 环境变量 > `vaultPath` + 默认文件名）。
+   它写入 `~/.dsh/obsidian-todo.json`，重启 DSH 后生效；详见 [配置](#配置指向你的-obsidian-笔记)。高级部署也可在 bundle `cordis.patch.yml` 的 `config` 填 `vaultPath` / `notePath`，或设置环境变量 `DSH_OBSIDIAN_TODO_FILE`。
 3. 重载插件/重启 DSH，打开右侧栏的「待办」，或点击侧栏底部的「待办」入口。
 
 没有配置笔记路径时，插件仍能加载，但只有 `/health` 可用；面板会显示配置指引。

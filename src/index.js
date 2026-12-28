@@ -68,6 +68,7 @@ export {
   upsertProjectionBlock,
 } from './projections.js';
 export { resolveTodoConfig } from './config.js';
+export { resolveUserConfigPath, readUserConfig, writeUserConfig, mergeExplicitConfig } from './user-config.js';
 export { syncDiaryProjection, insertProjectionUnderHeading } from './diary-sync.js';
 export { VERSION, PACKAGE_NAME } from './version.js';
 // The package root is also the Cordis bundle entry named by cordis.patch.yml:

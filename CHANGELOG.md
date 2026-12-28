@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-28
+
+- 新增 `dsh-todo-setup`：一键把插件绑定到指定 Obsidian 库/笔记，写入仅当前用户可见的 `~/.dsh/obsidian-todo.json`（可用 `DSH_OBSIDIAN_TODO_CONFIG` 改位置），支持 `--vault` + `--note`、`--file`、`--init`、`--show`；目标文件不存在时可直接初始化。重新运行即可改绑，不修改仓库、不把个人路径提交到 GitHub。
+- DSH host 启动时读取用户配置；仓库/bundle 的 `cordis.patch.yml` 留空占位，显式非空配置仍优先，环境变量 `DSH_OBSIDIAN_TODO_FILE` 仍可覆盖（按已有解析优先级）。包更新/re-pack/reinstall 不再丢用户绑定。
+- 文档新增公开使用/配置指引；测试增至 89。
+
 ## [0.2.1] - 2026-12-28
 
 - DSH host `/list` 自动修复 ID：轮询发现 Obsidian 手写任务缺少/重复 block id 时，自动调用 `ensureTodoIdsFile` 以 CAS revision 原子补号并返回更新后的列表；不再需要手动点「修复 ID」。并发 Obsidian 编辑胜出时本轮返回最新文件状态，下一轮自动重试。正式 host 入口启用 `autoAssignIds:true`；测试/旧嵌入默认 false 保持旧语义。

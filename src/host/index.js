@@ -1,5 +1,6 @@
 import { createTodoApi, ROUTE_PREFIX } from './api.js';
 import { resolveTodoConfig } from '../config.js';
+import { readUserConfig, mergeExplicitConfig } from '../user-config.js';
 
 /** Cordis plugin name. */
 export const name = 'dsh-obsidian-todo';
@@ -16,7 +17,13 @@ export const inject = ['webServer'];
  * @param {object} [config] bundle patch config (vaultPath / notePath / ...)
  */
 export function apply(ctx, config = {}) {
-  const resolved = resolveTodoConfig(config, process.env);
+  let userConfig = {};
+  try {
+    userConfig = readUserConfig();
+  } catch (error) {
+    console.error('[dsh-obsidian-todo] 用户配置读取失败，将忽略它：', error instanceof Error ? error.message : String(error));
+  }
+  const resolved = resolveTodoConfig(mergeExplicitConfig(userConfig, config), process.env);
   const handler = createTodoApi({
     filePath: resolved.filePath,
     backupDir: resolved.backupDir,
