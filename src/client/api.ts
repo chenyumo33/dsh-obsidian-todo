@@ -57,9 +57,19 @@ async function request<T>(action: string, options: { method?: 'GET' | 'POST'; bo
   return payload as T;
 }
 
+export interface SetupResult {
+  ok: true;
+  cancelled: boolean;
+  configured: boolean;
+  noteName: string | null;
+}
+
 export const api = {
   list(signal?: AbortSignal): Promise<Snapshot> {
     return request<Snapshot>('/list', { signal });
+  },
+  setup(): Promise<SetupResult> {
+    return request<SetupResult>('/setup', { method: 'POST', body: {} });
   },
   create(input: CreateInput & { baseRevision: string }): Promise<Snapshot> {
     return request<Snapshot>('/create', { method: 'POST', body: input });

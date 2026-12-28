@@ -19,7 +19,7 @@
 - 命令行是 `dsh-todo`：`init / list / show / add / edit / done / undo / remove / sync / project / watch / demo`，支持 `--json`，可以指向任意 `--file`。
 - 写入只改目标任务块，用 SHA-256 revision 做 CAS 冲突检测，原子写加跨进程锁，写之前留备份，能一步步撤销。
 - `dsh-todo-sync-diary` 只把今日待办的 wikilink 投影写进日记的标记区，不复制 checkbox，默认 dry-run。
-- `dsh-todo-setup` 把插件绑到你库里的任意一篇笔记；绑定存在用户主目录，更新或重装包都不会丢。
+- 绑定笔记：待办面板没配置时直接点「选择 Obsidian 笔记…」，已连接后副标题里有「更换笔记…」，弹窗选 Obsidian 库和笔记，选完立即生效、不用重启 DSH；命令行也支持 `dsh-todo-setup` / `--gui`。绑定存在用户主目录，更新或重装包都不会丢。
 
 ## 安装（从 GitHub 到右侧栏）
 
@@ -39,13 +39,13 @@ dsh plugin --profile desktop exec dsh-todo-setup --show
 ```
 
 - `dsh` 不在 PATH？把上面几行开头的 `dsh` 换成 DSH 安装目录下的 `resources\runtime\cli\bin\dsh.cmd`。
-- 不想敲路径？Windows 上用 `dsh plugin --profile desktop exec dsh-todo-setup --gui` 弹出对话框：先选 Obsidian 库根目录，再选库里已有的 `.md`；在选文件那步取消，会问你要不要在库里新建 `DSH待办.md`。取消不动任何配置。
+- 不想敲路径？装完重启 DSH 后，直接在右侧栏待办面板里点「选择 Obsidian 笔记…」即可；命令行版是 `dsh plugin --profile desktop exec dsh-todo-setup --gui`（同一个对话框）。取消不动任何配置。
 - 想固定版本：`github:chenyumo33/dsh-obsidian-todo#v0.3.0`。
 - 离线/开发：`git clone` 后 `npm ci && npm run check && npm pack`，再 `dsh plugin --profile desktop add "<tgz 路径>"`，绑定命令换成 `node src/cli/setup.js ...`。没有 `dsh plugin` 的旧版本（如 0.3.0-rc.5）和手工装法见 [docs/dsh-plugin.md](docs/dsh-plugin.md)。
 
 ## 绑定你的 Obsidian 笔记
 
-装好插件后（见上一节），不用留在仓库目录，直接用 `dsh plugin --profile desktop exec dsh-todo-setup ...` 就能绑定。配置存在用户主目录里，仓库和 npm 包都不带它：
+装好插件后（见上一节），最省事的是在 DSH 右侧栏待办面板里点「选择 Obsidian 笔记…」/「更换笔记…」，选完立即生效。也可以用命令行 `dsh plugin --profile desktop exec dsh-todo-setup ...` 或 `--gui`。配置存在用户主目录里，仓库和 npm 包都不带它：
 
 ```text
 ~/.dsh/obsidian-todo.json      （Windows：C:\Users\<你>\.dsh\obsidian-todo.json）
@@ -115,7 +115,7 @@ node src/cli/index.js --help
 
 ## 验证范围与限制
 
-- 自动测试 94 条全过；GitHub Actions 的 Ubuntu/Windows × Node 22/24 四个 job 也全绿（2026-12-28）。
+- 自动测试 95 条全过；GitHub Actions 的 Ubuntu/Windows × Node 22/24 四个 job 也全绿（2026-12-28）。
 - Windows 11 + DSH Desktop 0.3.0-rc.5 跑过完整流程；0.4.0-rc.1 加载复核通过（Host 路由已注册、侧栏能看到「待办」入口），面板读写没有逐项重跑。
 - Linux/macOS 桌面端没测过；DSH 0.4.0 正式版及以后不在 `engines.dsh` 支持范围内（`>=0.3.0-rc.5 <0.4.0`）。
 - 单笔记、单用户；日期只到天，没有时刻和提醒；Obsidian 不参与这把锁，外部写入和 CAS 检查之间有一个很小的 last-writer-wins 窗口；备份默认留 20 份。更多边界见 [docs/architecture.md](docs/architecture.md#失败模式与边界)。

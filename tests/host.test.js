@@ -534,3 +534,43 @@ test('HTTP API: no-store JSON error for unsupported encoding and malformed archi
   assert.equal(malformed.status, 422);
   assert.equal(malformed.json.error.code, ErrorCodes.MALFORMED_DOCUMENT);
 });
+
+test('POST /setup: cancellation is a no-op, a successful pick rebinds the live API, missing setup is rejected', async (t) => {
+  const dir = await withTemp(t, 'dsh-todo-setupapi-');
+  const first = path.join(dir, 'first.md');
+  const second = path.join(dir, 'second.md');
+  await fs.writeFile(first, '# 一\n\n- [ ] 第一条 ^td-20260101-aaaaaa\n', 'utf8');
+  await fs.writeFile(second, '# 二\n\n- [ ] 第二条 ^td-20260101-bbbbbb\n', 'utf8');
+
+  let next = { cancelled: true };
+  const { call } = await startApi(t, { filePath: first, setup: async () => next });
+
+  const before = await call('/list');
+  assert.equal(before.json.noteName, 'first');
+  assert.equal(before.json.tasks[0].title, '第一条');
+
+  const cancelled = await call('/setup', { method: 'POST', body: {} });
+  assert.equal(cancelled.status, 200);
+  assert.equal(cancelled.json.cancelled, true);
+  assert.equal(cancelled.json.noteName, 'first');
+  assert.equal((await call('/list')).json.tasks[0].title, '第一条');
+
+  next = { cancelled: false, filePath: second, backupDir: null };
+  const switched = await call('/setup', { method: 'POST', body: {} });
+  assert.equal(switched.status, 200);
+  assert.equal(switched.json.cancelled, false);
+  assert.equal(switched.json.configured, true);
+  assert.equal(switched.json.noteName, 'second');
+  const after = await call('/list');
+  assert.equal(after.json.noteName, 'second');
+  assert.equal(after.json.tasks[0].title, '第二条');
+
+  const wrongMethod = await call('/setup');
+  assert.equal(wrongMethod.status, 405);
+  assert.equal(wrongMethod.headers.get('allow'), 'POST');
+
+  const plain = await startApi(t, { filePath: first });
+  const unsupported = await plain.call('/setup', { method: 'POST', body: {} });
+  assert.equal(unsupported.status, 503);
+  assert.equal(unsupported.json.error.code, ErrorCodes.NOT_CONFIGURED);
+});

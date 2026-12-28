@@ -294,6 +294,20 @@ node src/cli/setup.js --show
 
 为缺失/重复 id 的任务分配新 id（首条重复保留），仅重写受影响的任务行。响应额外带 `assignments: [{line, oldId, newId, archived}]`。
 
+### `POST /setup`
+
+```json
+{}
+```
+
+在面板里点「选择 Obsidian 笔记…」/「更换笔记…」时调用：宿主运行 `src/cli/setup-gui.ps1` 弹出系统对话框（Windows），校验选择并写入 `~/.dsh/obsidian-todo.json`，然后当前 Host 实例立即切换到新笔记，**不需要重启 DSH**。响应：
+
+```json
+{ "ok": true, "cancelled": false, "configured": true, "noteName": "我的待办" }
+```
+
+取消时返回 `{ "ok": true, "cancelled": true, ... }` 且状态不变。没有 `setup` 回调的嵌入/测试调用方会得到 503 `NOT_CONFIGURED`；如果 profile 的 bundle 配置里显式写了 `vaultPath` / `notePath`，返回 400 并提示先清空 profile 覆盖（命令行改绑）。不返回任何绝对路径。
+
 ## 错误格式与状态码
 
 ```json

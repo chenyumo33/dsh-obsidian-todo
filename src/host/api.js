@@ -196,6 +196,8 @@ function mutationPayload(result, filePath, extra = {}) {
  * @param {number} [options.maxBodyBytes]
  * @param {string} [options.basePath]
  * @param {boolean} [options.autoAssignIds] When true, GET /list repairs missing/duplicate task ids before returning.
+ * @param {() => Promise<{ cancelled?: boolean, filePath?: string | null, backupDir?: string | null }>} [options.setup]
+ *   When provided, POST /setup opens the native picker, binds the chosen note and rebinds this API instance in place.
  * @param {() => Date} [options.now]
  * @param {(size: number) => Uint8Array} [options.randomBytes]
  * @returns {(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => Promise<void>}
@@ -209,11 +211,13 @@ export function createTodoApi({
   autoAssignIds = false,
   now = () => new Date(),
   randomBytes,
+  setup,
 } = {}) {
   const prefix = basePath.replace(/\/+$/, '');
-  const effectiveFile = filePath ? path.resolve(filePath) : null;
+  let effectiveFile = filePath ? path.resolve(filePath) : null;
+  let effectiveBackupDir = backupDir ? path.resolve(backupDir) : null;
   const writeOptions = (extra) => ({
-    backupDir: backupDir ?? undefined,
+    backupDir: effectiveBackupDir ?? undefined,
     backupRetention,
     now: now(),
     randomBytes,
@@ -273,6 +277,40 @@ export function createTodoApi({
           },
         };
       }
+    }
+
+    if (action === '/setup') {
+      if (method !== 'POST') return { status: 405, body: null, allow: 'POST' };
+      if (typeof setup !== 'function') {
+        throw new TodoError(ErrorCodes.NOT_CONFIGURED, '当前部署不支持在面板里选择笔记，请在终端运行 dsh-todo-setup。');
+      }
+      const picked = await setup();
+      if (!picked || picked.cancelled) {
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            cancelled: true,
+            configured: Boolean(effectiveFile),
+            noteName: effectiveFile ? noteNameOf(effectiveFile) : null,
+          },
+        };
+      }
+      if (typeof picked.filePath === 'string' && picked.filePath.length > 0) {
+        effectiveFile = path.resolve(picked.filePath);
+        effectiveBackupDir = typeof picked.backupDir === 'string' && picked.backupDir.length > 0
+          ? path.resolve(picked.backupDir)
+          : null;
+      }
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          cancelled: false,
+          configured: Boolean(effectiveFile),
+          noteName: effectiveFile ? noteNameOf(effectiveFile) : null,
+        },
+      };
     }
 
     if (action === '/list') {
@@ -371,7 +409,7 @@ export function createTodoApi({
         sendJson(res, 404, { ok: false, error: { code: ErrorCodes.NOT_FOUND, message: '未知的待办接口。' } });
         return;
       }
-      if (!['/health', '/list', '/create', '/update', '/toggle', '/delete', '/undo', '/sync'].includes(action)) {
+      if (!['/health', '/list', '/setup', '/create', '/update', '/toggle', '/delete', '/undo', '/sync'].includes(action)) {
         sendJson(res, 404, { ok: false, error: { code: ErrorCodes.NOT_FOUND, message: '未知的待办接口。' } });
         return;
       }

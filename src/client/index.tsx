@@ -63,17 +63,31 @@ function priorityBadge(priority: Priority): ReactNode {
   );
 }
 
-function SetupCard({ failure, onRetry }: { failure: ApiFailure; onRetry: () => void }): ReactNode {
+function SetupCard({
+  failure,
+  onRetry,
+  onPick,
+  picking,
+}: {
+  failure: ApiFailure;
+  onRetry: () => void;
+  onPick: () => void;
+  picking: boolean;
+}): ReactNode {
+  const pickButton = (
+    <button type="button" className="dot-btn dot-btn-primary" onClick={onPick} disabled={picking}>
+      {picking ? '请在弹出的窗口里选择…' : '选择 Obsidian 笔记…'}
+    </button>
+  );
   if (failure.code === 'NOT_CONFIGURED') {
     return (
       <div className="dot-setup">
         <div className="dot-setup-icon" aria-hidden="true">⌂</div>
         <h3>先把待办笔记接上</h3>
-        <p>这个面板只读写你自己的 Obsidian Markdown 笔记，目前还没有配置文件位置。在 DSH 的插件配置里填上库目录或待办笔记路径，然后重新加载插件：</p>
-        <pre>{'vaultPath: "<你的 Obsidian 库路径>"\n# 只填 vaultPath 时默认使用库里的 DSH待办.md\n# 或者直接指定文件：\nnotePath: "<你的 Obsidian 库路径>/我的待办.md"'}</pre>
-        <p>也可以在启动 DSH 的环境里设置 <code>DSH_OBSIDIAN_TODO_FILE</code>。首次使用前，在终端运行一次 <code>dsh-todo init --file &lt;待办笔记路径&gt;</code> 创建笔记。</p>
+        <p>这个面板只读写你自己的 Obsidian Markdown 笔记。点下面的按钮，在弹窗里选 Obsidian 库目录和待办笔记（没有笔记可以新建库里的 DSH待办.md），选完立即生效，不用改配置文件，也不用重启 DSH。</p>
         <div className="dot-setup-actions">
-          <button type="button" className="dot-btn dot-btn-primary" onClick={onRetry}>我已配置，重试</button>
+          {pickButton}
+          <button type="button" className="dot-btn" onClick={onRetry} disabled={picking}>重试</button>
         </div>
       </div>
     );
@@ -83,11 +97,10 @@ function SetupCard({ failure, onRetry }: { failure: ApiFailure; onRetry: () => v
       <div className="dot-setup">
         <div className="dot-setup-icon" aria-hidden="true">✎</div>
         <h3>待办笔记还不存在</h3>
-        <p>配置已经读到，但那个路径下还没有可读的 Markdown 文件。在终端运行下面的命令创建它（不会覆盖已有文件），然后回来重试：</p>
-        <pre>{'dsh-todo init --file "<你的 Obsidian 库路径>/我的待办.md"'}</pre>
-        <p>如果你改过笔记路径，请确认 DSH 进程有权读取该文件，并且文件使用 UTF-8 无 BOM、LF 换行。</p>
+        <p>配置已经读到，但那个路径下还没有这篇笔记。用下面的按钮重新选一篇，或新建库里的 DSH待办.md；选完立即生效。</p>
         <div className="dot-setup-actions">
-          <button type="button" className="dot-btn dot-btn-primary" onClick={onRetry}>创建好了，重试</button>
+          {pickButton}
+          <button type="button" className="dot-btn" onClick={onRetry} disabled={picking}>重试</button>
         </div>
       </div>
     );
@@ -98,7 +111,8 @@ function SetupCard({ failure, onRetry }: { failure: ApiFailure; onRetry: () => v
       <h3>暂时读不到待办</h3>
       <p>{failure.message || 'DSH 待办服务没有响应。'}</p>
       <div className="dot-setup-actions">
-        <button type="button" className="dot-btn dot-btn-primary" onClick={onRetry}>重试</button>
+        {pickButton}
+        <button type="button" className="dot-btn" onClick={onRetry} disabled={picking}>重试</button>
       </div>
     </div>
   );
@@ -123,6 +137,8 @@ function TodoPanel(): ReactNode {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [picking, setPicking] = useState(false);
+  const pickingRef = useRef(false);
 
   const applySnapshot = useCallback((next: Snapshot) => {
     snapshotRef.current = next;
@@ -160,6 +176,32 @@ function TodoPanel(): ReactNode {
     } finally {
       syncingRef.current = false;
       setSyncing(false);
+    }
+  }, [applySnapshot, closeEditor]);
+
+  const pickAndBind = useCallback(async () => {
+    if (pickingRef.current) return;
+    pickingRef.current = true;
+    setPicking(true);
+    setNotice(null);
+    try {
+      const result = await api.setup();
+      if (result.cancelled) {
+        setNotice({ kind: 'info', text: '已取消，配置没有改动。' });
+        return;
+      }
+      closeEditor();
+      const data = await api.list();
+      applySnapshot(data);
+      setFatal(null);
+      setSyncError(null);
+      setNotice({ kind: 'ok', text: result.noteName ? `已绑定新的待办笔记：${result.noteName}` : '已绑定新的待办笔记。' });
+    } catch (error) {
+      const failure = toApiFailure(error);
+      setNotice({ kind: 'error', text: `选择笔记失败：${failure.message}` });
+    } finally {
+      pickingRef.current = false;
+      setPicking(false);
     }
   }, [applySnapshot, closeEditor]);
 
@@ -499,6 +541,17 @@ function TodoPanel(): ReactNode {
         <div className="dot-sub">
           <span>来自 Obsidian · <strong>{snapshot?.noteName ?? '未连接'}</strong></span>
           <span>数据只保存在你的 Markdown 笔记</span>
+          {!fatal && (
+            <button
+              type="button"
+              className="dot-link-btn"
+              onClick={() => void pickAndBind()}
+              disabled={picking || busy !== null}
+              title="用系统对话框选择另一篇 Obsidian 待办笔记"
+            >
+              {picking ? '请在弹出的窗口里选择…' : '更换笔记…'}
+            </button>
+          )}
         </div>
 
         {snapshot && syncError && (
@@ -532,7 +585,7 @@ function TodoPanel(): ReactNode {
         )}
 
         {fatal ? (
-          <SetupCard failure={fatal} onRetry={() => void refresh({ force: true })} />
+          <SetupCard failure={fatal} onRetry={() => void refresh({ force: true })} onPick={() => void pickAndBind()} picking={picking} />
         ) : !snapshot ? (
           <div aria-label="正在读取待办">
             <div className="dot-skeleton" />

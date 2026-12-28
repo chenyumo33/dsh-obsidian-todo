@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 待办面板内图形绑定：未配置/找不到笔记时显示「选择 Obsidian 笔记…」，已连接时副标题显示「更换笔记…」；点击后宿主运行同一个系统对话框（`src/cli/setup-gui.ps1`，逻辑抽到 `src/cli/gui-picker.js`），校验并写入 `~/.dsh/obsidian-todo.json`，然后在当前 Host 进程里立即切换到新笔记（`POST /dsh-obsidian-todo/setup`，不需要重启 DSH；如果 profile 的 bundle 配置里显式固定了路径则拒绝并提示）。新增 1 条 `tests/host.test.js` 用例，自动测试共 **95** 条。
 - 新增 Windows 图形选择：`dsh-todo-setup --gui` 弹出系统文件夹/文件对话框（先选 Obsidian 库根目录，再选库里已有 `.md`；取消选文件可选择在库内新建 `DSH待办.md`；取消不改配置）。实现：`src/cli/setup.js` 调 `src/cli/setup-gui.ps1`（PowerShell 5.1 STA、UTF-8 BOM/CRLF、只输出一行 JSON），选择结果仍走原有校验流程。
 
 ## [0.3.0] - 2026-12-28
