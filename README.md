@@ -4,28 +4,28 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D22-339933.svg)](https://nodejs.org/)
 
-把**个人待办**放在一篇独立、可读的 Obsidian Markdown 笔记里，在 DeepSeek Harness（DSH）右侧栏随时查看和勾选；CLI 与核心库让同一份数据脱离 DSH 也能用。
+把个人待办放在一篇独立、可读的 Obsidian Markdown 笔记里，用 DeepSeek Harness（DSH）右侧栏查看和勾选；CLI 和核心库不依赖 DSH，也能读写同一份数据。
 
-**唯一事实源就是那篇 Markdown**：不保存第二份待办 JSON，不需要安装 Obsidian 插件，不联网、不遥测。
+数据只有一份，就是那篇 Markdown。插件不另存 JSON，也不要求你装 Obsidian 插件；不联网，也不做遥测。
 
 | 浅色 | 深色 |
 |---|---|
 | ![浅色主题待办面板](docs/assets/panel-light.png) | ![深色主题待办面板](docs/assets/panel-dark.png) |
 
-（截图来自本地 Chromium mock 页面：真实客户端产物 + 真实 Host API，**不是 DSH 壳内截图**。）
+（截图是本地 Chromium 里拿真实客户端产物和 Host API 跑的 mock 页面，不是 DSH 窗口里的截图。）
 
 ## 能做什么
 
-- **DSH 右侧栏「待办」面板**：快速添加；全部 / 今日 / 已完成三种视图；展开编辑详情、计划与截止日期、优先级；勾选、归档与撤销；每 4 秒同步 Obsidian 里的外部修改；冲突时保留草稿。
-- **自动补 ID**：在 Obsidian 里直接写 `- [ ] 标题`，缺少的稳定 block id 会由 Host 自动补上（重复 ID 也会修复，保留首条）。
-- **CLI `dsh-todo`**：`init / list / show / add / edit / done / undo / remove / sync / project / watch / demo`，支持 `--json` 与任意 `--file`。
-- **写作安全**：只改目标任务块；SHA-256 revision 做 CAS 冲突检测；原子写 + 跨进程锁；写前备份链与逐步撤销。
-- **日记投影**：`dsh-todo-sync-diary` 只把今日待办的 wikilink 投影写进日记的标记区，不复制 checkbox，默认 dry-run。
-- **用户级绑定**：`dsh-todo-setup` 把插件指向你库里的任意一篇笔记；绑定保存在用户主目录，更新/重装包不会丢。
+- DSH 右侧栏的「待办」面板能快速添加任务，按全部 / 今日 / 已完成筛选，点开改详情、计划与截止日期、优先级，也能勾选、归档和撤销。Obsidian 里改了同一篇笔记，面板 4 秒内跟上；保存时撞上外部修改会保留草稿。
+- 在 Obsidian 里直接写 `- [ ] 标题` 就行，缺的 block id 由 Host 自动补；重复的 id 也会修，保留第一条。
+- 命令行是 `dsh-todo`：`init / list / show / add / edit / done / undo / remove / sync / project / watch / demo`，支持 `--json`，可以指向任意 `--file`。
+- 写入只改目标任务块，用 SHA-256 revision 做 CAS 冲突检测，原子写加跨进程锁，写之前留备份，能一步步撤销。
+- `dsh-todo-sync-diary` 只把今日待办的 wikilink 投影写进日记的标记区，不复制 checkbox，默认 dry-run。
+- `dsh-todo-setup` 把插件绑到你库里的任意一篇笔记；绑定存在用户主目录，更新或重装包都不会丢。
 
 ## 安装（从 GitHub 到右侧栏）
 
-要求：Node.js ≥ 22，DSH Desktop。**Windows 11 + DSH Desktop 0.3.0-rc.5 已完整实机验收；0.4.0-rc.1 已实测加载**（未逐项重跑面板交互）。Linux/macOS 桌面端未实测。
+要求 Node.js ≥ 22 和 DSH Desktop。Windows 11 + DSH Desktop 0.3.0-rc.5 跑过完整流程；0.4.0-rc.1 只验证了能加载，面板交互没有逐项重测。Linux/macOS 桌面端没测过。
 
 ```powershell
 git clone https://github.com/chenyumo33/dsh-obsidian-todo.git
@@ -49,7 +49,7 @@ node src/cli/setup.js --show
 
 ## 绑定你的 Obsidian 笔记
 
-配置只写在用户主目录，不在仓库、不在 npm 包里：
+绑定配置存在用户主目录里，仓库和 npm 包都不带它：
 
 ```text
 ~/.dsh/obsidian-todo.json      （Windows：C:\Users\<你>\.dsh\obsidian-todo.json）
@@ -63,7 +63,7 @@ node src/cli/setup.js --show
 ```
 
 - `vaultPath`：Obsidian 库根目录（绝对路径）；`notePath`：库内相对路径，或绝对路径；只有 `vaultPath` 时默认使用库内 `DSH待办.md`。
-- 常用命令（在仓库目录执行；`npm link` 后可用短命令 `dsh-todo-setup`，不 link 用 `node src/cli/setup.js` 同样能跑）：
+- 常用命令都在仓库目录里执行。`npm link` 过的可以直接敲 `dsh-todo-setup`；没 link 就用 `node src/cli/setup.js`，效果一样：
 
   ```bash
   # 绑定已有笔记
@@ -78,13 +78,13 @@ node src/cli/setup.js --show
   node src/cli/setup.js --show
   ```
 
-- **生效与改绑**：Host 启动时读取配置，所以运行 setup 后要**重启 DSH**；之后 Obsidian 改同一篇笔记会在 4 秒内同步到面板。要换笔记就重跑 setup 指向新笔记，再重启。
-- **校验**：`--vault` 必须是已存在目录；相对 `--note` 必须留在库内；目标笔记必须可读，且存在（或由 `--init` 创建）；`--vault` 与 `--file` 只能二选一。任何一步失败都不会写入或改动已有配置。
-- **优先级**：profile 里的非空 bundle 字段 > 用户配置 `notePath` > 环境变量 `DSH_OBSIDIAN_TODO_FILE`（仅 `notePath` 为空时）> `vaultPath` + `defaultNoteName`。仓库自带的 [cordis.patch.yml](cordis.patch.yml) 是空占位，所以没配置时插件会加载但不绑定笔记。用户配置路径可用 `DSH_OBSIDIAN_TODO_CONFIG` 覆盖。更多见 [docs/dsh-plugin.md](docs/dsh-plugin.md#配置)。
+- Host 只在启动时读配置，所以跑完 setup 要重启 DSH。之后在 Obsidian 里改同一篇笔记，面板 4 秒内就能看到；换笔记就重跑 setup 指向新文件，再重启一次。
+- setup 会先检查输入：`--vault` 得是已存在的目录，相对 `--note` 不能跑出库外，目标笔记必须能读、而且存在（除非加 `--init` 创建），`--vault` 和 `--file` 只能给一个。哪一步没过都不会写配置，原来那份保持原样。
+- 解析顺序：先看 profile 里的非空 bundle 字段，再看用户配置的 `notePath`；`notePath` 为空才轮到环境变量 `DSH_OBSIDIAN_TODO_FILE`，最后是 `vaultPath` + `defaultNoteName`。仓库里的 [cordis.patch.yml](cordis.patch.yml) 是空占位，所以没配置时插件照样加载，只是不绑任何笔记。用户配置路径可以用 `DSH_OBSIDIAN_TODO_CONFIG` 换。更多见 [docs/dsh-plugin.md](docs/dsh-plugin.md#配置)。
 
 ## 在 Obsidian 里
 
-- 待办笔记使用 **UTF-8 无 BOM、LF**；任务格式是 Tasks 风格 emoji 元数据 + 行尾稳定 block id：
+- 待办笔记必须是 UTF-8 无 BOM、LF 换行；任务行用 Tasks 风格的 emoji 元数据，行尾带稳定 block id：
 
   ```markdown
   # 我的待办
@@ -94,8 +94,8 @@ node src/cli/setup.js --show
   - [x] 买牛奶 🔼 ✅ 2026-01-31 ^td-20260131-def456
   ```
 
-- Obsidian Tasks 插件是可选增强，不是运行前提。
-- 想先看效果：`node src/cli/index.js demo` 会在 `./dsh-todo-demo` 生成一套自包含示例库（不碰真实 vault）。
+- 装了 Obsidian Tasks 插件体验会更好，不装也能用。
+- 想先看看效果，跑一下 `node src/cli/index.js demo`：它会在 `./dsh-todo-demo` 生成一套示例库，不会碰你的真实 vault。
 
 ## CLI 速查
 
@@ -112,14 +112,14 @@ node src/cli/index.js --help
 
 ## 界面说明
 
-右侧栏面板：快速添加（标题、截止日期、优先级）；全部 / 今日 / 已完成视图；任务卡片（详情预览、计划/截止/完成日期、逾期天数、优先级）；点击标题展开编辑；归档确认与撤销；同步状态与手动刷新；外部冲突恢复；自动补 ID。界面图见页面顶部。
+面板上面是添加框，填标题、截止日期和优先级；中间切「全部 / 今日 / 已完成」；下面是任务卡片，带详情预览、计划/截止/完成日期、逾期天数和优先级。点标题展开就能改，行尾 × 归档，删错了可以撤销。右上角显示同步状态，也能手动刷新；保存时遇到外部修改会重新载入最新版本并保留草稿；缺 block id 的任务会自动补号。界面图见页面顶部。
 
 ## 验证范围与限制
 
-- **94 条自动测试**全部通过；GitHub Actions（Ubuntu/Windows × Node 22/24）4 个 job 全绿（2026-12-28）。
-- Windows 11 + DSH Desktop 0.3.0-rc.5：完整 live 验收；0.4.0-rc.1：加载复核通过（Host 路由已注册、侧栏「待办」入口可见），未逐项重跑面板读写。
-- Linux/macOS 桌面端未实测；DSH 0.4.0 正式版及以后不在 `engines.dsh`（`>=0.3.0-rc.5 <0.4.0`）支持范围内。
-- 单笔记、单用户；日期只到天，无时刻/提醒；Obsidian 不参与本项目的锁，外部写入与 CAS 检查之间存在极小的 last-writer-wins 窗口；备份默认保留 20 份。更多边界见 [docs/architecture.md](docs/architecture.md#失败模式与边界)。
+- 自动测试 94 条全过；GitHub Actions 的 Ubuntu/Windows × Node 22/24 四个 job 也全绿（2026-12-28）。
+- Windows 11 + DSH Desktop 0.3.0-rc.5 跑过完整流程；0.4.0-rc.1 加载复核通过（Host 路由已注册、侧栏能看到「待办」入口），面板读写没有逐项重跑。
+- Linux/macOS 桌面端没测过；DSH 0.4.0 正式版及以后不在 `engines.dsh` 支持范围内（`>=0.3.0-rc.5 <0.4.0`）。
+- 单笔记、单用户；日期只到天，没有时刻和提醒；Obsidian 不参与这把锁，外部写入和 CAS 检查之间有一个很小的 last-writer-wins 窗口；备份默认留 20 份。更多边界见 [docs/architecture.md](docs/architecture.md#失败模式与边界)。
 
 ## 文档
 
