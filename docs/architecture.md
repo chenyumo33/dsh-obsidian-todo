@@ -231,7 +231,7 @@ export function apply(ctx, config) {
 | 客户端组件交互（本地 mock 浏览器页） | 真实 `lib/client.js` + 真实 Host API + 演示数据，在本地 Chromium 中自动化：快速添加、展开编辑、勾选、移除确认、撤销、外部新增无 ID、修复 ID、浅/深 token 截图 | 已运行通过（脚本为本地 `.scratch` 冒烟，未纳入 CI；**不是 DSH live 壳**） |
 | 用户配置/setup CLI：创建/改绑/相对路径/默认笔记/非法输入不落配置 | `tests/user-config.test.js` 临时目录 + 真实 CLI spawn | 已运行通过（Windows 本机） |
 | Host 配置优先级：空占位不覆盖用户配置、非空 bundle 字段覆盖、环境变量回退/被 notePath 覆盖 | `tests/host.test.js` 隔离 `DSH_OBSIDIAN_TODO_CONFIG` + 临时配置 | 已运行通过 |
-| GitHub Actions 矩阵 | `.github/workflows/ci.yml` | 配置已随仓库提交；仓库尚未 push 到远程，未实际在 GitHub 运行 |
+| GitHub Actions 矩阵 | `.github/workflows/ci.yml` | 已运行通过（2026-12-28，Ubuntu/Windows × Node 22/24 四个 job 全部 success） |
 | live DSH 安装、重载、右侧栏验收 | Windows 11 + DSH Desktop 0.3.0-rc.5 | 已验收（2026-12-26 至 12-28：真实笔记读写、勾选、撤销、外部同步、自动补 ID、日记投影） |
 | DSH 0.4.0-rc.1 升级后加载 | 本机 live 未登录探测 + 安装包源码复核 + 运行中 UI 观察 | Host 路由已注册并受准入保护（health 401 / 未知路由 404）；侧栏「待办」入口可见；未逐项重跑面板读写 |
 | `dsh plugin add` 安装路径 | 隔离 `DSH_HOME` 运行 DSH 0.4.0-rc.1 自带 `dsh plugin --profile demo add <tgz>` + `--dump-config` | 依赖写入、bundles 自动登记、合成配置出现 `# == dsh-obsidian-todo` 层 |

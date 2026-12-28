@@ -244,7 +244,7 @@ npm pack                       # 得到 dsh-obsidian-todo-0.3.0.tgz
 >
 > - **DSH Desktop 0.3.0-rc.5 / Windows 11**：完整 live 验收——装入、重启加载、右侧栏真实 Obsidian 笔记读写、勾选、撤销、外部改动数秒同步、手写任务自动补 ID、日记 wikilink 投影均有实际运行证据。
 > - **DSH Desktop 0.4.0-rc.1 / Windows 11**：升级后实测插件仍被加载——未登录访问 `/dsh-obsidian-todo/health` 返回 401，而同一时刻不存在的路由返回 404（说明 Host 路由已注册且被 WebServer 准入拦截）；侧栏底部出现插件注册的「待办」入口；安装包内 `dsh-host-webserver` 的 `register(route)`、`dsh-client-ui-sidebar-right` 的 `sidebarRightTabs` 与 `dsh-client-ui-sidebar` 的 `sidebar.footer.action` 仍在。**没有在 0.4.0-rc.1 上逐项重跑面板读写交互。**
-> - **兼容范围**：`engines.dsh` 为 `>=0.3.0-rc.5 <0.4.0`。按 DSH 的 `includePrerelease` 语义，它接受 0.4.0 预发布版（当前安装的 0.4.0-rc.1 满足），但拒绝 0.4.0 正式版及之后版本（未验证，会被 DSH 安装/启动检查拒绝）。Linux/macOS 桌面端未实机验证；核心库/CLI 的自动测试在 CI 中覆盖 Ubuntu 与 Windows、Node 22/24（CI 配置已写，尚未在 GitHub 上实际运行）。自动测试当前共 **94 条**。
+> - **兼容范围**：`engines.dsh` 为 `>=0.3.0-rc.5 <0.4.0`。按 DSH 的 `includePrerelease` 语义，它接受 0.4.0 预发布版（当前安装的 0.4.0-rc.1 满足），但拒绝 0.4.0 正式版及之后版本（未验证，会被 DSH 安装/启动检查拒绝）。Linux/macOS 桌面端未实机验证；核心库/CLI 的自动测试在 CI 中覆盖 Ubuntu 与 Windows、Node 22/24（GitHub Actions 已于 2026-12-28 实际运行通过，四个 job 全部 success）。自动测试当前共 **94 条**。
 > - 不同 DSH 小版本的 profile 安装入口可能不同；[docs/dsh-plugin.md](docs/dsh-plugin.md) 提供接入步骤、手工兜底与排障。
 
 从 GitHub 安装的完整命令见上文 [从 GitHub 安装到 DSH 的完整顺序](#从-github-安装到-dsh-的完整顺序)。摘要：
@@ -393,7 +393,7 @@ npm test            # node --test "tests/*.test.js"
 npm run check       # 以上三步依次执行
 ```
 
-测试使用 `os.tmpdir()` 下的临时目录并在结束后清理；不读写真实 vault，不安装到 live DSH，不重启 DSH（live 安装与验收是单独的手工步骤，见上文验证范围）。CI 配置在 Ubuntu 与 Windows 上分别用 Node 22、24 执行安装、构建、`git diff --exit-code -- lib/client.js`、类型检查、测试与 `npm pack --dry-run`。CI 工作流已随仓库提交，但仓库尚未 push，因此还没有 GitHub Actions 的远程运行记录；本地 Windows（Node 24）已通过 `npm run check`。
+测试使用 `os.tmpdir()` 下的临时目录并在结束后清理；不读写真实 vault，不安装到 live DSH，不重启 DSH（live 安装与验收是单独的手工步骤，见上文验证范围）。CI 在 Ubuntu 与 Windows 上分别用 Node 22、24 执行安装、构建、`git diff --exit-code -- lib/client.js`、类型检查、测试与 `npm pack --dry-run`。GitHub Actions 已于 2026-12-28 实际运行通过（四个 job 全部 success）；本地 Windows（Node 24）也已通过 `npm run check`。
 
 ## 已知限制与未验证项
 

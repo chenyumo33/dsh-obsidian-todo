@@ -10,6 +10,7 @@
 - DSH host 启动时读取用户配置；仓库/bundle 的 `cordis.patch.yml` 留空占位，显式非空字段仍逐键覆盖用户配置，环境变量 `DSH_OBSIDIAN_TODO_FILE` 按解析优先级回退。包更新/re-pack/reinstall 不再丢用户绑定。
 - 收紧 `dsh-todo-setup` 的输入校验：`--vault` 必须是已存在目录；目标笔记必须已存在或由 `--init` 创建；`--init` 对已存在笔记不覆盖且不报错；只给 `--vault` 时重置为库内默认笔记 `DSH待办.md`；拒绝 `--vault`/`--file` 同用、空值、越出 vault 的 `--note`、编码不受支持的笔记。任何失败都不写入/不改动已有用户配置。`--show` 增加生效文件是否存在、环境变量的显示。测试增至 **94**（新增 setup CLI 与 Host 配置优先级用例）。
 - 文档补齐公开发布信息：DSH Desktop 0.4.0-rc.1 加载实测（Host 路由已注册、侧栏「待办」入口可见）、`dsh plugin --profile desktop add <tgz>` 安装步骤（在隔离 `DSH_HOME` 实测自动登记 bundle）、0.3.0-rc.5 完整验收范围与未验证边界；删除过时的「未在 live DSH 装载 / 未人工验收」声明与个人环境描述，示例路径统一为占位符。
+- 仓库已发布为公开 GitHub 仓库 `chenyumo33/dsh-obsidian-todo`；GitHub Actions 在 Ubuntu/Windows × Node 22/24 四个组合上实际运行通过（2026-12-28）。
 
 ## [0.2.1] - 2026-12-28
 
