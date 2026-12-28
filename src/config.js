@@ -3,11 +3,12 @@ import os from 'node:os';
 import { ErrorCodes, TodoError } from './core/errors.js';
 
 /**
+ * Expand a leading `~` and resolve a user-supplied path against `cwd`.
  * @param {string} value
  * @param {string} cwd
  * @returns {string}
  */
-function resolveUserPath(value, cwd) {
+export function resolveUserPath(value, cwd) {
   let expanded = value;
   if (value === '~') expanded = os.homedir();
   else if (value.startsWith('~/') || value.startsWith('~\\')) expanded = path.join(os.homedir(), value.slice(2));

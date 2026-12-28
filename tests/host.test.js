@@ -8,6 +8,7 @@ import { createTodoApi, ROUTE_PREFIX } from '../src/host/api.js';
 import { inject as hostInject, name as hostName, apply as applyHost } from '../src/host/index.js';
 import * as rootExports from '../src/index.js';
 import { resolveTodoConfig } from '../src/config.js';
+import { writeUserConfig } from '../src/user-config.js';
 import { ErrorCodes, TodoError, hashBytes, initTodoFile, readTodoFile } from '../src/index.js';
 import { cleanupDir, makeTempDir } from './helpers.js';
 
@@ -49,6 +50,38 @@ async function withTemp(t, prefix) {
   const dir = await makeTempDir(prefix);
   t.after(async () => cleanupDir(dir));
   return dir;
+}
+
+/** Run the real host entry against a throwaway WebServer and read /health. */
+async function hostHealthWith(bundleConfig) {
+  let route;
+  applyHost({ webServer: { register(value) { route = value; return () => {}; } }, effect(fn) { fn(); } }, bundleConfig);
+  const server = http.createServer(route.handler);
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  try {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}${ROUTE_PREFIX}/health`);
+    return { status: response.status, health: await response.json() };
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+/** Save/restore the two DSH_OBSIDIAN_TODO_* variables tests may touch. */
+function preserveEnv(t) {
+  const saved = {
+    file: process.env.DSH_OBSIDIAN_TODO_FILE,
+    config: process.env.DSH_OBSIDIAN_TODO_CONFIG,
+  };
+  t.after(() => {
+    if (saved.file !== undefined) process.env.DSH_OBSIDIAN_TODO_FILE = saved.file;
+    else delete process.env.DSH_OBSIDIAN_TODO_FILE;
+    if (saved.config !== undefined) process.env.DSH_OBSIDIAN_TODO_CONFIG = saved.config;
+    else delete process.env.DSH_OBSIDIAN_TODO_CONFIG;
+  });
 }
 
 test('resolveTodoConfig: no baked personal paths, precedence and relative resolution', () => {
@@ -103,6 +136,9 @@ test('DSH host entry registers one required auth prefix route with WebServer', a
   const dir = await withTemp(t, 'dsh-todo-hostreg-');
   const file = path.join(dir, '待办.md');
   await initTodoFile(file);
+  preserveEnv(t);
+  process.env.DSH_OBSIDIAN_TODO_CONFIG = path.join(dir, 'no-user-config.json');
+  delete process.env.DSH_OBSIDIAN_TODO_FILE;
   assert.equal(hostName, 'dsh-obsidian-todo');
   assert.deepEqual(hostInject, ['webServer']);
   // The package root is the loader entry named by cordis.patch.yml and must
@@ -192,6 +228,72 @@ test('DSH host entry stays loaded when unconfigured and reports NOT_CONFIGURED',
   assert.equal(listRes.status, 503);
   assert.equal(list.error.code, ErrorCodes.NOT_CONFIGURED);
   assert.equal('filePath' in list.error, false);
+});
+
+test('DSH host config merge: empty bundle placeholders keep the user note; non-empty bundle fields override it', async (t) => {
+  const dir = await withTemp(t, 'dsh-todo-hostcfg-');
+  const userVault = path.join(dir, 'UserVault');
+  await fs.mkdir(userVault, { recursive: true });
+  await initTodoFile(path.join(userVault, 'user-note.md'));
+  await initTodoFile(path.join(dir, 'bundle-note.md'));
+  const cfgFile = path.join(dir, 'obsidian-todo.json');
+  await writeUserConfig({ vaultPath: userVault, notePath: 'user-note.md' }, { DSH_OBSIDIAN_TODO_CONFIG: cfgFile });
+
+  preserveEnv(t);
+  process.env.DSH_OBSIDIAN_TODO_CONFIG = cfgFile;
+  delete process.env.DSH_OBSIDIAN_TODO_FILE;
+
+  // Repository cordis.patch.yml placeholder: empty strings must not erase the user file.
+  const placeholder = await hostHealthWith({ vaultPath: '', notePath: '', backupRetention: 20 });
+  assert.equal(placeholder.status, 200);
+  assert.equal(placeholder.health.noteName, 'user-note');
+  // Non-empty bundle fields win over the user-level file.
+  assert.equal((await hostHealthWith({ notePath: path.join(dir, 'bundle-note.md') })).health.noteName, 'bundle-note');
+  assert.equal((await hostHealthWith({ vaultPath: dir, notePath: 'bundle-note.md' })).health.noteName, 'bundle-note');
+  // Only empty/whitespace bundle strings: still the user note.
+  assert.equal((await hostHealthWith({ vaultPath: '   ', notePath: '  ', backupRetention: 20 })).health.noteName, 'user-note');
+});
+
+test('DSH host config precedence: env fills an unset notePath, beats vault default, loses to notePath and bundle', async (t) => {
+  const dir = await withTemp(t, 'dsh-todo-hostenv-');
+  const vault = path.join(dir, 'Vault');
+  await fs.mkdir(vault, { recursive: true });
+  await initTodoFile(path.join(vault, 'DSH待办.md'));
+  const envNote = path.join(dir, 'env-note.md');
+  await initTodoFile(envNote);
+  const bundleNote = path.join(dir, 'bundle-note.md');
+  await initTodoFile(bundleNote);
+  await initTodoFile(path.join(vault, 'user-note.md'));
+  const cfgFile = path.join(dir, 'obsidian-todo.json');
+
+  preserveEnv(t);
+  process.env.DSH_OBSIDIAN_TODO_CONFIG = cfgFile;
+  delete process.env.DSH_OBSIDIAN_TODO_FILE;
+  const withUser = (cfg) => writeUserConfig(cfg, { DSH_OBSIDIAN_TODO_CONFIG: cfgFile });
+  const placeholder = { vaultPath: '', notePath: '' };
+
+  // User has vaultPath only: env note overrides the vault default.
+  await withUser({ vaultPath: vault });
+  process.env.DSH_OBSIDIAN_TODO_FILE = envNote;
+  assert.equal((await hostHealthWith(placeholder)).health.noteName, 'env-note');
+
+  // No env: vaultPath + defaultNoteName (DSH待办.md).
+  delete process.env.DSH_OBSIDIAN_TODO_FILE;
+  assert.equal((await hostHealthWith(placeholder)).health.noteName, 'DSH待办');
+
+  // User notePath wins over env.
+  process.env.DSH_OBSIDIAN_TODO_FILE = envNote;
+  await withUser({ vaultPath: vault, notePath: 'user-note.md' });
+  assert.equal((await hostHealthWith(placeholder)).health.noteName, 'user-note');
+
+  // Non-empty bundle notePath wins over both the user file and env.
+  assert.equal((await hostHealthWith({ notePath: bundleNote })).health.noteName, 'bundle-note');
+
+  // Env value beats a bundle vaultPath-only default too.
+  await withUser({});
+  delete process.env.DSH_OBSIDIAN_TODO_FILE;
+  process.env.DSH_OBSIDIAN_TODO_FILE = envNote;
+  assert.equal((await hostHealthWith({ vaultPath: vault, notePath: '' })).health.noteName, 'env-note');
 });
 
 test('HTTP API: health/list/create/update/toggle/delete/undo round trip with revisions', async (t) => {
