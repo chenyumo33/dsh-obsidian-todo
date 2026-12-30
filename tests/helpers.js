@@ -18,7 +18,10 @@ export async function listenLoopback(server) {
 }
 
 export async function makeTempDir(prefix = 'dsh-todo-test-') {
-  return fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  // Windows runners may expose TEMP via an 8.3 alias. Match the physical
+  // paths used by the store so exact assertions and rename hooks agree.
+  const root = await fs.realpath(os.tmpdir());
+  return fs.mkdtemp(path.join(root, prefix));
 }
 
 export async function cleanupDir(dir) {
