@@ -52,6 +52,8 @@ export interface TodoInput {
 export type TaskPatch = Partial<Omit<TodoInput, 'id'>>;
 
 export interface TodoIssue {
+  /** Existing custom or malformed block anchor. ID sync skips this row. */
+  protected?: boolean;
   code: 'missing-id' | 'duplicate-id' | string;
   line?: number;
   lines?: number[];
@@ -121,6 +123,7 @@ export interface MutationResult {
   mtimeMs: number;
   size: number;
   backupPath: string | null;
+  undoId?: string | null;
   task?: PublicTask | { id: string } & Omit<TodoFields, 'id'>;
   assignments?: Array<{ line: number; oldId: string | null; newId: string; archived: boolean }>;
   archivedFromId?: string;
@@ -133,6 +136,7 @@ export interface MutationResult {
 
 export interface FileMutationOptions {
   baseRevision?: string;
+  /** Optional backup root. Each canonical source file owns a separate directory. */
   backupDir?: string;
   backupRetention?: number;
   lockTimeoutMs?: number;
@@ -207,7 +211,7 @@ export declare function serializeTask(task: Partial<TodoFields> & { id: string; 
 export declare function publicTask(task: Partial<ParsedTask>): PublicTask;
 
 export declare function applyTaskPatch(existing: Partial<TodoFields>, patch: unknown, options?: { now?: Date }): Omit<TodoFields, 'id'>;
-export declare function taskFields(task: Partial<ParsedTask>): Partial<TodoFields>;
+export declare function taskFields(task: Pick<ParsedTask, 'title'> & Partial<ParsedTask>): Omit<PublicTask, 'archived'>;
 export declare function findTask(doc: ParsedDocument, id: unknown, options?: { includeArchived?: boolean }): ParsedTask;
 export declare function getTaskInText(text: string, id: string): ParsedTask;
 export declare function addTaskToText(text: string, input: TodoInput, options?: { now?: Date; randomBytes?: (size: number) => Uint8Array }): { text: string; changed: true; task: TodoFields };
@@ -226,13 +230,28 @@ export declare function getTodayView(source: string | { tasks: Array<Partial<Pub
 export declare function hashBytes(input: string | Buffer | Uint8Array): string;
 export declare function decodeTodoBytes(bytes: Uint8Array): string;
 export declare function encodeTodoText(text: string): Buffer;
-export declare function atomicWriteFile(filePath: string, data: Buffer | Uint8Array | string, options?: { mode?: number; hooks?: FileMutationOptions['hooks']; randomBytes?: (size: number) => Uint8Array }): Promise<void>;
-export declare function initTodoFile(filePath: string, options?: { text?: string }): Promise<Snapshot>;
+export declare function atomicWriteFile(filePath: string, data: Buffer | Uint8Array | string, options?: { mode?: number; expectedRevision?: string | null; verify?: () => Promise<void>; fsImpl?: FileMutationOptions['fsImpl']; hooks?: FileMutationOptions['hooks']; randomBytes?: (size: number) => Uint8Array }): Promise<void>;
+export declare function initTodoFile(filePath: string, options?: { text?: string; fsImpl?: FileMutationOptions['fsImpl'] }): Promise<Snapshot>;
 export declare function defaultBackupDir(filePath: string): string;
-export declare function readTodoFile(filePath: string): Promise<Snapshot>;
+export interface TodoBackupStatus {
+  noteKey: string;
+  revision: string | null;
+  storage: 'default' | 'custom';
+  retention: number;
+  count: number;
+  legacyCount: number;
+  latestAt: string | null;
+  status: 'empty' | 'ready' | 'diverged' | 'damaged' | 'missing';
+  history?: Array<{ name: string; at: string; integrity: 'ok' | 'damaged'; bytes: number | null }>;
+}
+export declare function inspectTodoBackups(
+  filePath: string,
+  options?: Pick<FileMutationOptions, 'backupDir' | 'backupRetention' | 'fsImpl'> & { includeHistory?: boolean },
+): Promise<TodoBackupStatus>;
+export declare function readTodoFile(filePath: string, options?: Pick<FileMutationOptions, 'fsImpl'>): Promise<Snapshot>;
 export declare function listTodosFile(filePath: string, options?: object): Promise<Snapshot>;
 export declare function mutateTodoFile(filePath: string, mutator: (snapshot: Snapshot) => { text: string } & Record<string, unknown> | Promise<{ text: string } & Record<string, unknown>>, options?: FileMutationOptions): Promise<MutationResult>;
-export declare function undoTodoFile(filePath: string, options?: FileMutationOptions): Promise<{ changed: boolean; revision: string; undoneFrom: string; restoredFrom: string; mtimeMs: number; size: number }>;
+export declare function undoTodoFile(filePath: string, options?: FileMutationOptions & { undoId?: string }): Promise<{ changed: boolean; revision: string; undoneFrom: string; restoredFrom: string; mtimeMs: number; size: number }>;
 export declare function addTodoFile(filePath: string, input: TodoInput, options?: FileMutationOptions): Promise<MutationResult>;
 export declare function updateTodoFile(filePath: string, id: string, patch: unknown, options?: FileMutationOptions): Promise<MutationResult>;
 export declare function toggleTodoFile(filePath: string, id: string, options?: FileMutationOptions & { completed?: boolean }): Promise<MutationResult>;
@@ -247,10 +266,46 @@ export declare function watchTodoFile(filePath: string, options?: {
 
 export declare const PROJECTION_START: string;
 export declare const PROJECTION_END: string;
-export declare function renderWikilinkProjection(options: { noteName: string; date: string; source: string | { tasks: Array<Partial<PublicTask>> } | Array<Partial<PublicTask>> }): string;
+export declare function renderWikilinkProjection(options: {
+  noteName: string;
+  date: string;
+  source: string | { tasks: Array<Partial<PublicTask>>; archivedTasks?: Array<Partial<PublicTask>> } | Array<Partial<PublicTask>>;
+}): string;
 export declare function upsertProjectionBlock(diaryText: string, projectionBlock: string): { text: string; changed: boolean; mode: 'replaced' | 'appended' | 'unchanged' };
 
+export interface DiarySyncOptions extends Pick<FileMutationOptions, 'fsImpl' | 'lockTimeoutMs' | 'lockStaleMs'> {
+  todoFile: string;
+  diaryFile: string;
+  noteName?: string;
+  date?: string;
+  heading?: string | null;
+  /** Defaults to false. Only true permits a backup and replacement. */
+  write?: boolean;
+}
+export interface DiarySyncResult {
+  ok: true;
+  dryRun: boolean;
+  todo: string;
+  diary: string;
+  noteName: string;
+  date: string;
+  changed: boolean;
+  mode: 'replaced' | 'appended' | 'unchanged' | 'inserted-under-heading';
+  block: string;
+  backup: string | null;
+  bytesBefore: number;
+  bytesAfter: number;
+  revisionBefore: string;
+  revisionAfter?: string;
+}
+export declare function insertProjectionUnderHeading(diaryText: string, block: string, heading?: string): string | null;
+export declare function syncDiaryProjection(options: DiarySyncOptions): Promise<DiarySyncResult>;
+
 export declare function resolveTodoConfig(config?: Record<string, unknown>, env?: Record<string, string | undefined>, cwd?: string): ResolvedTodoConfig;
+export declare function resolveUserConfigPath(env?: Record<string, string | undefined>): string;
+export declare function readUserConfig(env?: Record<string, string | undefined>): Record<string, unknown>;
+export declare function writeUserConfig(config: Record<string, unknown>, env?: Record<string, string | undefined>, options?: { expectedRevision?: string | null }): Promise<string>;
+export declare function mergeExplicitConfig(userConfig?: Record<string, unknown>, bundleConfig?: Record<string, unknown>): Record<string, unknown>;
 export declare const VERSION: string;
 export declare const PACKAGE_NAME: string;
 

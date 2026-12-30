@@ -2,11 +2,13 @@ import * as fsp from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomBytes as nodeRandomBytes } from 'node:crypto';
 import { ErrorCodes, TodoError, isTodoError, toTodoError } from './errors.js';
+import { canonicalPath } from './paths.js';
 import {
   addTaskToText,
   archiveTaskInText,
   createInitialNoteText,
   ensureIdsInText,
+  findTask,
   toggleTaskInText,
   updateTaskInText,
 } from './document.js';
@@ -115,36 +117,48 @@ export async function readTodoFile(filePath, { fsImpl = fsp } = {}) {
   }
 }
 
+// A failed exclusive open never grants ownership: in particular, do not
+// unlink somebody else's staging file on EEXIST. A short write or fsync
+// failure, on the other hand, must not leave a partial lock or backup.
+export async function writeExclusive(file, bytes, mode, fsImpl) {
+  const handle = await fsImpl.open(file, 'wx', mode);
+  try {
+    await handle.writeFile(bytes);
+    await handle.sync();
+    await handle.close();
+  } catch (error) {
+    await handle.close().catch(() => {});
+    await fsImpl.unlink(file).catch(() => {});
+    throw error;
+  }
+}
+
 /**
  * Atomic temp-file + fsync + rename writer. `hooks.beforeRename` is an
  * injection point for failure tests and for callers that need a final check.
  * @param {string} filePath
  * @param {Buffer | Uint8Array | string} data
- * @param {{ mode?: number, hooks?: { beforeRename?: (info: { filePath: string, tempPath: string }) => void | Promise<void> }, fsImpl?: typeof fsp, randomBytes?: (size: number) => Uint8Array }} [options]
+ * @param {{ mode?: number, expectedRevision?: string | null, verify?: () => Promise<void>, hooks?: { beforeRename?: (info: { filePath: string, tempPath: string }) => void | Promise<void> }, fsImpl?: typeof fsp, randomBytes?: (size: number) => Uint8Array }} [options]
  */
 export async function atomicWriteFile(
   filePath,
   data,
-  { mode, hooks, fsImpl = fsp, randomBytes = nodeRandomBytes } = {},
+  { mode, hooks, expectedRevision, verify, fsImpl = fsp, randomBytes = nodeRandomBytes } = {},
 ) {
   const absolute = path.resolve(filePath);
   const directory = path.dirname(absolute);
   const tempPath = path.join(
     directory,
-    `.${path.basename(absolute)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`,
+    `.${path.basename(absolute)}.${process.pid}.${Buffer.from(randomBytes(6)).toString('hex')}.tmp`,
   );
   const buffer = typeof data === 'string' ? encodeTodoText(data) : data;
-  let handle;
-  let renamed = false;
+  let staged = false;
   try {
-    handle = await fsImpl.open(tempPath, 'wx', mode ?? 0o666);
-    await handle.writeFile(buffer);
-    await handle.sync();
-    await handle.close();
-    handle = undefined;
+    await writeExclusive(tempPath, buffer, mode ?? 0o666, fsImpl);
+    staged = true;
     if (hooks && hooks.beforeRename) await hooks.beforeRename({ filePath: absolute, tempPath });
-    await renameWithTransientRetry(fsImpl, tempPath, absolute);
-    renamed = true;
+    await renameWithTransientRetry(fsImpl, tempPath, absolute, expectedRevision, verify);
+    staged = false;
     // Durability of the directory entry is best-effort; Windows often refuses
     // opening a directory handle, which is fine after a successful rename.
     try {
@@ -160,8 +174,7 @@ export async function atomicWriteFile(
       /* best-effort only */
     }
   } catch (error) {
-    if (handle) await handle.close().catch(() => {});
-    if (!renamed) await fsImpl.unlink(tempPath).catch(() => {});
+    if (staged) await fsImpl.unlink(tempPath).catch(() => {});
     throw isTodoError(error) ? error : toTodoError(error, ErrorCodes.IO_ERROR);
   }
 }
@@ -174,15 +187,40 @@ export async function atomicWriteFile(
  * @param {typeof fsp} fsImpl
  * @param {string} tempPath
  * @param {string} absolute
+ * @param {string | null} [expectedRevision] null means create-only
+ * @param {() => Promise<void>} [verify]
  */
-async function renameWithTransientRetry(fsImpl, tempPath, absolute) {
+async function renameWithTransientRetry(fsImpl, tempPath, absolute, expectedRevision, verify) {
   const retryable = new Set(['EPERM', 'EBUSY', 'EACCES']);
   const attempts = 8;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     try {
+      // The external editor does not take our lock. Recheck after staging
+      // and on every retry, as close as possible to the atomic replacement.
+      if (verify) await verify();
+      if (expectedRevision === null) {
+        // A first-time config save must not replace a competing creator.
+        // The staged file is fully synced before its new name is published.
+        try {
+          await fsImpl.link(tempPath, absolute);
+        } catch (error) {
+          if (error?.code === 'EEXIST') {
+            throw new TodoError(ErrorCodes.CONFLICT, '待办配置已在别处新建，请重新选择。');
+          }
+          throw error;
+        }
+        await fsImpl.unlink(tempPath).catch(() => {});
+        return;
+      }
+      if (expectedRevision !== undefined) {
+        assertBaseRevision(expectedRevision, hashBytes(await fsImpl.readFile(absolute)));
+      }
       await fsImpl.rename(tempPath, absolute);
       return;
     } catch (error) {
+      if (expectedRevision !== undefined && error?.code === 'ENOENT') {
+        throw new TodoError(ErrorCodes.CONFLICT, '写入前文件已被移动或删除，已停止替换。');
+      }
       const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
       if (!retryable.has(code) || attempt === attempts - 1) throw error;
       await sleep(15 * (attempt + 1));
@@ -198,12 +236,10 @@ async function renameWithTransientRetry(fsImpl, tempPath, absolute) {
 export async function initTodoFile(filePath, { fsImpl = fsp, text = createInitialNoteText() } = {}) {
   const absolute = path.resolve(filePath);
   const buffer = encodeTodoText(text);
+  parseDocument(text);
   await fsImpl.mkdir(path.dirname(absolute), { recursive: true });
-  let handle;
   try {
-    handle = await fsImpl.open(absolute, 'wx', 0o666);
-    await handle.writeFile(buffer);
-    await handle.sync();
+    await writeExclusive(absolute, buffer, 0o666, fsImpl);
   } catch (error) {
     const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
     if (code === 'EEXIST') {
@@ -212,22 +248,44 @@ export async function initTodoFile(filePath, { fsImpl = fsp, text = createInitia
       });
     }
     throw mapFsError(error, '初始化待办文件');
-  } finally {
-    if (handle) await handle.close().catch(() => {});
   }
   return readTodoFile(absolute, { fsImpl });
 }
 
-/**
- * Hidden sibling directory holding snapshots and the cross-process lock.
- * @param {string} filePath
- * @returns {string}
- */
-export function defaultBackupDir(filePath) {
-  const absolute = path.resolve(filePath);
+/** Preserve the original layout for ordinary notes with no custom root. */
+function siblingDirectory(absolute) {
   const safeName = path.basename(absolute).replace(/[^A-Za-z0-9._-]/g, '_');
   const discriminator = hashBytes(absolute).slice(0, 8);
   return path.join(path.dirname(absolute), '.dsh-todo-backups', `${safeName}-${discriminator}`);
+}
+
+export function defaultBackupDir(filePath) {
+  return siblingDirectory(canonicalPath(filePath));
+}
+
+// A custom backupDir is a root, never an implicit shared undo stack. The
+// short key is for display only. File selection and pruning use the full key.
+export function backupLocation(filePath, backupDir) {
+  const file = canonicalPath(filePath);
+  const digest = hashBytes(file);
+  const lockDir = siblingDirectory(file);
+  const root = backupDir ? canonicalPath(backupDir) : null;
+  const directory = root ? path.join(root, `note-${digest}`) : lockDir;
+  return { file, lockDir, root, directory, noteKey: digest.slice(0, 10) };
+}
+
+function checkedRetention(value) {
+  if (!Number.isInteger(value) || value < 0 || value > 1000) {
+    throw new TodoError(ErrorCodes.VALIDATION_ERROR, '备份保留份数应为 0 到 1000 的整数。');
+  }
+  return value;
+}
+
+// Never follow a redirected per-note partition into a different history.
+export function checkDirectory(directory) {
+  if (canonicalPath(directory) !== directory) {
+    throw new TodoError(ErrorCodes.IO_ERROR, '备份分区被重定向，请检查备份目录。');
+  }
 }
 
 /**
@@ -253,47 +311,97 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// Windows can report a sharing violation rather than EEXIST while the
+// previous lock is being removed. Only retry lock open/unlink, never a
+// note mutation, a partial write or a failed data sync.
+async function retryLockHandoff(operation, timeoutMs) {
+  const started = Date.now();
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await operation();
+    } catch (error) {
+      const transient = ['open', 'unlink'].includes(error?.syscall) &&
+        ['EPERM', 'EBUSY', 'EACCES'].includes(error.code);
+      const pause = attempt * 5;
+      if (!transient || attempt >= 6 || Date.now() - started + pause > timeoutMs) throw error;
+      await sleep(pause);
+    }
+  }
+}
+
+// Expiry is only a reason to inspect a lock. Large notes or a suspended
+// process can exceed the TTL. Signal 0 probes existence without signalling
+// the owner. If we lack permission to tell, keep the lock.
+async function reclaimAbandonedLock(file, staleMs, fsImpl) {
+  const initial = await fsImpl.stat(file);
+  if (Date.now() - initial.mtimeMs <= staleMs || !initial.isFile()) return false;
+  const raw = await fsImpl.readFile(file, 'utf8');
+  let pid;
+  try { pid = JSON.parse(raw)?.pid; } catch { /* interrupted creation */ }
+  if (Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff) {
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (error) {
+      if (error?.code !== 'ESRCH') return false;
+    }
+  }
+  const latest = await fsImpl.stat(file);
+  if (['dev', 'ino', 'size', 'ctimeMs', 'mtimeMs'].some((k) => initial[k] !== latest[k])) return false;
+  if (await fsImpl.readFile(file, 'utf8') !== raw) return false;
+  await fsImpl.unlink(file);
+  return true;
+}
+
 /**
  * Cross-process advisory lock based on exclusive lock-file creation.
  * @param {string} backupDir
- * @param {{ timeoutMs?: number, staleMs?: number, fsImpl?: typeof fsp }} [options]
- * @returns {Promise<() => Promise<void>>}
+ * @param {{ timeoutMs?: number, staleMs?: number, fsImpl?: typeof fsp, lockName?: string }} [options]
+ * @returns {Promise<{ release: () => Promise<void>, assertOwned: () => Promise<void> }>}
  */
-async function acquireLock(backupDir, { timeoutMs = 3000, staleMs = 30_000, fsImpl = fsp } = {}) {
-  const lockPath = path.join(backupDir, 'lock');
+export async function acquireLock(backupDir, {
+  timeoutMs = 3000, staleMs = 30_000, fsImpl = fsp, lockName = 'lock',
+} = {}) {
+  if (![timeoutMs, staleMs].every((n) => Number.isFinite(n) && n >= 0)) {
+    throw new TodoError(ErrorCodes.VALIDATION_ERROR, '锁超时与过期时间应为非负的毫秒数。');
+  }
+  const lockPath = path.join(backupDir, lockName);
   await fsImpl.mkdir(backupDir, { recursive: true, mode: 0o700 });
   const started = Date.now();
   for (;;) {
     try {
-      const handle = await fsImpl.open(lockPath, 'wx', 0o600);
-      try {
-        await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: Date.now() }));
-        await handle.sync();
-      } finally {
-        await handle.close();
-      }
-      return async () => {
+      const owner = JSON.stringify({ pid: process.pid, createdAt: Date.now(), nonce: nodeRandomBytes(8).toString('hex') });
+      await retryLockHandoff(
+        () => writeExclusive(lockPath, owner, 0o600, fsImpl),
+        timeoutMs - (Date.now() - started),
+      );
+      const assertOwned = async () => {
+        const current = await fsImpl.readFile(lockPath, 'utf8').catch(() => null);
+        if (current !== owner) throw new TodoError(ErrorCodes.CONFLICT, '写锁已变化，本次未替换文件。');
+      };
+      const release = async () => {
         try {
-          await fsImpl.unlink(lockPath);
+          // A stale writer must not release the replacement owner's lock.
+          await retryLockHandoff(async () => {
+            // Check again inside each retry; another writer may own it now.
+            if (await fsImpl.readFile(lockPath, 'utf8') === owner) await fsImpl.unlink(lockPath);
+          }, timeoutMs);
         } catch (error) {
           if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) {
             throw toTodoError(error, ErrorCodes.IO_ERROR);
           }
         }
       };
+      return { release, assertOwned };
     } catch (error) {
       const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
       if (code !== 'EEXIST') throw mapFsError(error, '获取待办文件写锁');
       try {
-        const stat = await fsImpl.stat(lockPath);
-        if (Date.now() - stat.mtimeMs > staleMs) {
-          await fsImpl.unlink(lockPath).catch(() => {});
-          continue;
-        }
+        if (await reclaimAbandonedLock(lockPath, staleMs, fsImpl)) continue;
       } catch (statError) {
         const statCode =
           statError && typeof statError === 'object' && 'code' in statError ? statError.code : undefined;
-        if (statCode === 'ENOENT') continue;
+        if (statCode === 'ENOENT' && Date.now() - started < timeoutMs) continue;
       }
       if (Date.now() - started >= timeoutMs) {
         throw new TodoError(
@@ -314,15 +422,17 @@ async function acquireLock(backupDir, { timeoutMs = 3000, staleMs = 30_000, fsIm
 async function listBackupFiles(backupDir, fsImpl = fsp) {
   let names;
   try {
-    names = await fsImpl.readdir(backupDir);
+    names = await fsImpl.readdir(backupDir, { withFileTypes: true });
   } catch (error) {
     if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return [];
     throw mapFsError(error, '读取备份目录');
   }
   const backups = [];
-  for (const name of names) {
+  for (const entry of names) {
+    if (!entry.isFile()) continue;
+    const name = entry.name;
     const match = BACKUP_PATTERN.exec(name);
-    if (!match) continue;
+    if (!match || !Number.isFinite(new Date(Number(match[1])).getTime())) continue;
     backups.push({
       name,
       path: path.join(backupDir, name),
@@ -336,6 +446,63 @@ async function listBackupFiles(backupDir, fsImpl = fsp) {
 }
 
 /**
+ * A point-in-time report only. Do not acquire a write lock, create folders,
+ * prune files or repair IDs, even if the current note is not parseable.
+ */
+export async function inspectTodoBackups(filePath, options = {}) {
+  const { backupDir, backupRetention = 20, includeHistory = false, fsImpl = fsp } = options;
+  const retention = checkedRetention(backupRetention);
+  const { file, directory, root, noteKey } = backupLocation(filePath, backupDir);
+  checkDirectory(directory);
+  const backups = await listBackupFiles(directory, fsImpl);
+  const legacyCount = root ? (await listBackupFiles(root, fsImpl)).length : 0;
+  // The ordinary status request verifies just the newest entry. The CLI
+  // can explicitly request a sequential audit; never return snapshot text.
+  const history = [];
+  for (const candidate of backups.slice(includeHistory ? 0 : -1).reverse()) {
+    const entry = {
+      name: candidate.name, at: new Date(candidate.timestampMs).toISOString(),
+      integrity: 'ok', bytes: null,
+    };
+    try {
+      entry.bytes = (await verifiedBackup(candidate, fsImpl)).length;
+    } catch {
+      entry.integrity = 'damaged';
+    }
+    history.push(entry);
+  }
+  let revision = null;
+  try {
+    revision = hashBytes(await fsImpl.readFile(file));
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw mapFsError(error, '检查笔记版本');
+  }
+  let status = 'empty';
+  if (revision === null) status = 'missing';
+  else if (history[0]?.integrity === 'damaged') status = 'damaged';
+  else if (backups.length) status = backups.at(-1).afterHash === revision ? 'ready' : 'diverged';
+  return {
+    noteKey, revision, storage: root ? 'custom' : 'default', retention,
+    count: backups.length, legacyCount, status, latestAt: history[0]?.at ?? null,
+    ...(includeHistory ? { history } : {}),
+  };
+}
+
+async function verifiedBackup(candidate, fsImpl) {
+  let bytes;
+  try {
+    bytes = await fsImpl.readFile(candidate.path);
+  } catch (error) {
+    throw new TodoError(ErrorCodes.IO_ERROR, '备份文件暂时无法读取。', {}, error);
+  }
+  if (hashBytes(bytes) !== candidate.beforeHash) {
+    throw new TodoError(ErrorCodes.IO_ERROR, '备份文件校验失败，无法撤销。');
+  }
+  parseDocument(decodeTodoBytes(bytes));
+  return bytes;
+}
+
+/**
  * @param {string} backupDir
  * @param {string} beforeHash
  * @param {string} afterHash
@@ -345,16 +512,17 @@ async function listBackupFiles(backupDir, fsImpl = fsp) {
  */
 async function writeBackup(backupDir, beforeHash, afterHash, oldBytes, fsImpl, randomBytes) {
   await fsImpl.mkdir(backupDir, { recursive: true, mode: 0o700 });
-  const timestamp = Math.max(Date.now(), lastBackupMs + 1);
+  // Keep the stack ordered across separate CLI and Host processes, even
+  // on a coarse clock where two writes can fall in the same millisecond.
+  const latest = (await listBackupFiles(backupDir, fsImpl)).at(-1);
+  const timestamp = Math.max(Date.now(), lastBackupMs + 1, (latest?.timestampMs ?? 0) + 1);
   lastBackupMs = timestamp;
-  const name = `${timestamp}-${randomBytes(4).toString('hex')}-${beforeHash}-${afterHash}.md`;
+  const name = `${timestamp}-${Buffer.from(randomBytes(4)).toString('hex')}-${beforeHash}-${afterHash}.md`;
   const backupPath = path.join(backupDir, name);
-  const handle = await fsImpl.open(backupPath, 'wx', 0o600);
   try {
-    await handle.writeFile(oldBytes);
-    await handle.sync();
-  } finally {
-    await handle.close();
+    await writeExclusive(backupPath, oldBytes, 0o600, fsImpl);
+  } catch (error) {
+    throw new TodoError(ErrorCodes.IO_ERROR, '备份未能完整写入，已停止保存。', { fsCode: error?.code }, error);
   }
   return { backupPath, name };
 }
@@ -393,8 +561,26 @@ function assertBaseRevision(baseRevision, actual) {
  * Attach parsed tasks/issues to a mutation result without another disk read.
  * @param {object} result
  */
-function decorateResult(result) {
+function prepareResult(result) {
   const document = parseDocument(result.text);
+  // Parsing must succeed BEFORE creating a backup or replacing any bytes.
+  // A syntactically valid note can still move a date out of the title, or
+  // dedent the whole detail. Never report success for a different task.
+  if (result.task?.id && typeof result.task.title === 'string') {
+    const actual = findTask(document, result.task.id);
+    const expected = publicTask(result.task);
+    for (const field of Object.keys(expected)) {
+      if (actual[field] !== expected[field]) {
+        throw new TodoError(
+          ErrorCodes.VALIDATION_ERROR,
+          field === 'detail'
+            ? '详情的缩进或空白行在保存后会改变。请至少保留一行顶格文字，并清空只含空格的行。'
+            : '任务字段无法原样写回 Markdown，请检查标题、日期与优先级。',
+          { field },
+        );
+      }
+    }
+  }
   return {
     ...result,
     document,
@@ -403,6 +589,11 @@ function decorateResult(result) {
     issues: document.issues,
     duplicateIds: document.duplicateIds,
   };
+}
+
+// Opaque operation identity; neither paths nor backup names cross HTTP.
+function undoIdentity(absolute, backupName) {
+  return hashBytes(JSON.stringify([absolute, backupName]));
 }
 
 /**
@@ -427,10 +618,12 @@ export async function mutateTodoFile(filePath, mutator, options = {}) {
     fsImpl = fsp,
     randomBytes = nodeRandomBytes,
   } = options;
-  const absolute = path.resolve(filePath);
-  const effectiveBackupDir = backupDir ? path.resolve(backupDir) : defaultBackupDir(absolute);
+  checkedRetention(backupRetention);
+  const { file: absolute, lockDir, directory: effectiveBackupDir } = backupLocation(filePath, backupDir);
+  checkDirectory(lockDir);
+  checkDirectory(effectiveBackupDir);
   return enqueue(absolute, async () => {
-    const release = await acquireLock(effectiveBackupDir, {
+    const { release, assertOwned } = await acquireLock(lockDir, {
       timeoutMs: lockTimeoutMs,
       staleMs: lockStaleMs,
       fsImpl,
@@ -442,10 +635,10 @@ export async function mutateTodoFile(filePath, mutator, options = {}) {
       if (!outcome || typeof outcome.text !== 'string') {
         throw new TodoError(ErrorCodes.IO_ERROR, '内部错误：写操作没有返回文本。');
       }
-      assertTodoText(outcome.text);
-      if (outcome.text === snapshot.text) {
+      const prepared = prepareResult(outcome);
+      if (prepared.text === snapshot.text) {
         return {
-          ...outcome,
+          ...prepared,
           changed: false,
           revision: snapshot.revision,
           mtimeMs: snapshot.mtimeMs,
@@ -453,7 +646,7 @@ export async function mutateTodoFile(filePath, mutator, options = {}) {
           backupPath: null,
         };
       }
-      const newBuffer = encodeTodoText(outcome.text);
+      const newBuffer = encodeTodoText(prepared.text);
       const afterHash = hashBytes(newBuffer);
       const backup = await writeBackup(
         effectiveBackupDir,
@@ -466,6 +659,8 @@ export async function mutateTodoFile(filePath, mutator, options = {}) {
       try {
         await atomicWriteFile(absolute, newBuffer, {
           mode: snapshot.mode,
+          expectedRevision: snapshot.revision,
+          verify: assertOwned,
           hooks,
           fsImpl,
           randomBytes,
@@ -485,12 +680,13 @@ export async function mutateTodoFile(filePath, mutator, options = {}) {
         /* post-write stat is informational only */
       }
       return {
-        ...outcome,
+        ...prepared,
         changed: true,
         revision: afterHash,
         mtimeMs,
         size,
         backupPath: backup.backupPath,
+        undoId: backupRetention > 0 ? undoIdentity(absolute, backup.name) : null,
       };
     } finally {
       await release().catch(() => {});
@@ -499,7 +695,8 @@ export async function mutateTodoFile(filePath, mutator, options = {}) {
 }
 
 /**
- * Undo the latest recorded mutation whose `afterHash` equals the current file.
+ * Undo only the top of the backup stack. Its `afterHash` must match, and
+ * a caller holding an undoId must match this exact write (including ABA).
  * Backup files form a chain, so repeated undo walks backwards step by step.
  * If an external write changed the file, undo refuses rather than clobbering it.
  *
@@ -509,16 +706,18 @@ export async function mutateTodoFile(filePath, mutator, options = {}) {
 export async function undoTodoFile(filePath, options = {}) {
   const {
     baseRevision,
+    undoId,
     backupDir,
     lockTimeoutMs = 3000,
     lockStaleMs = 30_000,
     hooks,
     fsImpl = fsp,
   } = options;
-  const absolute = path.resolve(filePath);
-  const effectiveBackupDir = backupDir ? path.resolve(backupDir) : defaultBackupDir(absolute);
+  const { file: absolute, lockDir, directory: effectiveBackupDir } = backupLocation(filePath, backupDir);
+  checkDirectory(lockDir);
+  checkDirectory(effectiveBackupDir);
   return enqueue(absolute, async () => {
-    const release = await acquireLock(effectiveBackupDir, {
+    const { release, assertOwned } = await acquireLock(lockDir, {
       timeoutMs: lockTimeoutMs,
       staleMs: lockStaleMs,
       fsImpl,
@@ -528,23 +727,24 @@ export async function undoTodoFile(filePath, options = {}) {
       assertBaseRevision(baseRevision, snapshot.revision);
       const backups = await listBackupFiles(effectiveBackupDir, fsImpl);
       if (backups.length === 0) {
+        if (undoId !== undefined) {
+          throw new TodoError(ErrorCodes.CONFLICT, '此笔记中没有与本次归档匹配的备份。');
+        }
         throw new TodoError(ErrorCodes.UNDO_UNAVAILABLE, '没有可以撤销的操作。');
       }
-      const candidate = [...backups].reverse().find((backup) => backup.afterHash === snapshot.revision);
-      if (!candidate) {
+      const candidate = backups.at(-1);
+      if (candidate.afterHash !== snapshot.revision ||
+          (undoId !== undefined && undoId !== undoIdentity(absolute, candidate.name))) {
         throw new TodoError(
           ErrorCodes.CONFLICT,
           '待办文件在上次操作后又被修改过，无法自动撤销。请重新查看文件后再操作。',
           { actual: snapshot.revision },
         );
       }
-      const oldBytes = await fsImpl.readFile(candidate.path);
-      if (hashBytes(oldBytes) !== candidate.beforeHash) {
-        throw new TodoError(ErrorCodes.IO_ERROR, '备份文件校验失败，无法撤销。', {
-          backup: candidate.name,
-        });
-      }
-      await atomicWriteFile(absolute, oldBytes, { mode: snapshot.mode, hooks, fsImpl });
+      const oldBytes = await verifiedBackup(candidate, fsImpl);
+      await atomicWriteFile(absolute, oldBytes, {
+        mode: snapshot.mode, expectedRevision: snapshot.revision, verify: assertOwned, hooks, fsImpl,
+      });
       await fsImpl.unlink(candidate.path).catch(() => {});
       let mtimeMs = Date.now();
       let size = oldBytes.length;
@@ -590,12 +790,11 @@ export async function listTodosFile(filePath, options = {}) {
  */
 export async function addTodoFile(filePath, input, options = {}) {
   const { now, randomBytes, rest } = splitCommonOptions(options);
-  const result = await mutateTodoFile(
+  return mutateTodoFile(
     filePath,
     (snapshot) => addTaskToText(snapshot.text, input, { now, randomBytes }),
     { ...rest, randomBytes },
   );
-  return decorateResult(result);
 }
 
 /**
@@ -606,12 +805,11 @@ export async function addTodoFile(filePath, input, options = {}) {
  */
 export async function updateTodoFile(filePath, id, patch, options = {}) {
   const { now, rest } = splitCommonOptions(options);
-  const result = await mutateTodoFile(
+  return mutateTodoFile(
     filePath,
     (snapshot) => updateTaskInText(snapshot.text, id, patch, { now }),
     rest,
   );
-  return decorateResult(result);
 }
 
 /**
@@ -621,12 +819,11 @@ export async function updateTodoFile(filePath, id, patch, options = {}) {
  */
 export async function toggleTodoFile(filePath, id, options = {}) {
   const { completed, now = new Date(), ...rest } = options;
-  const result = await mutateTodoFile(
+  return mutateTodoFile(
     filePath,
     (snapshot) => toggleTaskInText(snapshot.text, id, { completed, now }),
     rest,
   );
-  return decorateResult(result);
 }
 
 /**
@@ -636,12 +833,11 @@ export async function toggleTodoFile(filePath, id, options = {}) {
  */
 export async function archiveTodoFile(filePath, id, options = {}) {
   const { now = new Date(), ...rest } = options;
-  const result = await mutateTodoFile(
+  return mutateTodoFile(
     filePath,
     (snapshot) => archiveTaskInText(snapshot.text, id, { now }),
     rest,
   );
-  return decorateResult(result);
 }
 
 /**
@@ -650,12 +846,11 @@ export async function archiveTodoFile(filePath, id, options = {}) {
  */
 export async function ensureTodoIdsFile(filePath, options = {}) {
   const { now = new Date(), randomBytes, ...rest } = options;
-  const result = await mutateTodoFile(
+  return mutateTodoFile(
     filePath,
     (snapshot) => ensureIdsInText(snapshot.text, { now, randomBytes }),
     { ...rest, randomBytes },
   );
-  return decorateResult(result);
 }
 
 /**

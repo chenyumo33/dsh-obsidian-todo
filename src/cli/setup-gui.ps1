@@ -17,10 +17,17 @@ if ($env:DSH_TODO_SETUP_GUI_SIMULATE) {
   exit 0
 }
 
+function Get-VaultRoot([string]$Value) {
+  $full = [System.IO.Path]::GetFullPath($Value)
+  $root = [System.IO.Path]::GetPathRoot($full)
+  if ($full.Length -le $root.Length) { return $root }
+  return $full.TrimEnd('\', '/')
+}
+
 function Get-PickResult([string]$Vault, [string]$PickedFile) {
-  $vaultFull = [System.IO.Path]::GetFullPath($Vault).TrimEnd('\', '/')
+  $vaultFull = (Get-VaultRoot $Vault)
   $picked = [System.IO.Path]::GetFullPath($PickedFile)
-  $prefix = $vaultFull + [System.IO.Path]::DirectorySeparatorChar
+  $prefix = $vaultFull.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
   if ($picked.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
     $rel = $picked.Substring($prefix.Length).Replace('\', '/')
     return @{ vault = $vaultFull; note = $rel; create = $false }
@@ -33,7 +40,7 @@ if ($SimulateVault) {
   if ($SimulateFile) {
     (Get-PickResult $SimulateVault $SimulateFile) | ConvertTo-Json -Compress -Depth 4 | Write-Output
   } elseif ($SimulateCreate) {
-    @{ vault = [System.IO.Path]::GetFullPath($SimulateVault).TrimEnd('\', '/'); create = $true } | ConvertTo-Json -Compress -Depth 4 | Write-Output
+    @{ vault = (Get-VaultRoot $SimulateVault); create = $true } | ConvertTo-Json -Compress -Depth 4 | Write-Output
   } else {
     @{ cancelled = $true } | ConvertTo-Json -Compress -Depth 4 | Write-Output
   }
@@ -60,11 +67,11 @@ try {
   if ($InitialVault -and (Test-Path -LiteralPath $InitialVault -PathType Container)) { $folder.SelectedPath = $InitialVault }
   $dr = $folder.ShowDialog($owner)
   if ($dr -eq [System.Windows.Forms.DialogResult]::OK -and -not [string]::IsNullOrWhiteSpace($folder.SelectedPath)) {
-    $vault = [System.IO.Path]::GetFullPath($folder.SelectedPath).TrimEnd('\', '/')
+    $vault = (Get-VaultRoot $folder.SelectedPath)
 
     $fileDialog = New-Object System.Windows.Forms.OpenFileDialog
     $fileDialog.Title = '选择库里的待办笔记（取消可在库里新建 DSH待办.md）'
-    $fileDialog.Filter = 'Markdown 笔记 (*.md)|*.md|所有文件 (*.*)|*.*'
+    $fileDialog.Filter = 'Markdown 笔记 (*.md)|*.md'
     $fileDialog.CheckFileExists = $true
     $fileDialog.Multiselect = $false
     $fileDialog.InitialDirectory = $vault

@@ -16,6 +16,7 @@ export interface Todo {
 }
 
 export interface TodoIssue {
+  protected?: boolean;
   code: string;
   line?: number;
   lines?: number[];
@@ -23,8 +24,32 @@ export interface TodoIssue {
   message: string;
 }
 
+export interface WriteBase {
+  baseRevision: string;
+  bindingId: string;
+}
+
+export interface BackupStatus {
+  storage: 'default' | 'custom';
+  retention: number;
+  count: number;
+  legacyCount: number;
+  status: 'empty' | 'ready' | 'diverged' | 'damaged' | 'missing';
+  latestAt: string | null;
+}
+
+export interface BackupResult {
+  ok: true;
+  bindingId: string;
+  noteKey: string;
+  revision: string | null;
+  backups: BackupStatus;
+}
+
 export interface Snapshot {
   ok: true;
+  bindingId: string;
+  noteKey: string;
   revision: string;
   mtimeMs: number;
   size: number;
@@ -38,6 +63,7 @@ export interface Snapshot {
   task?: Todo | null;
   assignments?: Array<{ line: number; oldId: string | null; newId: string; archived: boolean }>;
   undoneFrom?: string;
+  undoId?: string | null;
 }
 
 export interface Draft {

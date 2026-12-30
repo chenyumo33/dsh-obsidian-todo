@@ -67,6 +67,8 @@ flowchart TB
 | `src/core/markdown.js` | 行解析、元数据提取、规范化序列化、归档标记校验、文本不变量 | 磁盘 I/O |
 | `src/core/document.js` | 纯文本 `add/update/toggle/archive/ensureIds` | 锁、备份、文件写入 |
 | `src/core/today.js` | 某日视图筛选与排序 | 日期区间任意查询 |
+| `src/core/paths.js` | 规范实际路径、识别目录联接和库边界 | 用户配置和 UI |
+| `src/binding.js` | CLI / Host 共用绑定计划、校验和配置提交 | 任务持久化规则 |
 | `src/core/store.js` | 读取、CAS、锁、原子写、备份、撤销、watch | 展示与 HTTP |
 | `src/projections.js` | 生成/替换 wikilink 投影块（纯函数） | 自动写日记 |
 | `src/host/api.js` | 路由、JSON 解析、校验、错误映射、快照脱敏 | 登录/来源鉴权（交给 DSH WebServer） |
@@ -92,7 +94,7 @@ sequenceDiagram
     Q->>L: open(lock, 'wx')，写 pid/时间
     Q->>F: 读取整文件 + stat → 解码 + 解析
     Q->>Q: 若提供 baseRevision 且 ≠ sha256(bytes) → CONFLICT
-    Q->>Q: mutator(snapshot) 纯文本得到新文本
+    Q->>Q: 生成候选文本，完整解析并比较目标任务的字段和归档位置
     alt 文本未变化
         Q->>L: 释放锁
         Q-->>Caller: changed=false（不写文件、不建备份）
@@ -101,7 +103,7 @@ sequenceDiagram
         Q->>B: 写备份（原字节）名为 ts-rand-beforeHash-afterHash.md + fsync
         Q->>T: open wx + write + fsync + close
         Q->>T: hooks.beforeRename（可选，失败注入点）
-        Q->>F: rename(temp, target)
+        Q->>F: 复核磁盘 revision（每次重试都复核），冲突则中止\n        Q->>F: rename(temp, target)
         Q->>B: 按 retention 清理最旧备份
         Q->>L: unlink lock
         Q-->>Caller: changed=true + 新 revision + 备份路径
@@ -126,13 +128,21 @@ sequenceDiagram
 1790000000000-a1b2c3d4-<before sha256>-<after sha256>.md
 ```
 
-`undoTodoFile` 在同一把锁内读取当前文件，然后从最新备份向前寻找 `afterHash === 当前 revision` 的那一份：
+`undoTodoFile` 在同一把锁内只检查最新备份。备份时间序号同时参考目录中已有记录，避免 CLI 和 Host 在同一毫秒内写入时随机打乱顺序。
 
-1. 找到 → 校验备份字节的 sha256 等于 `beforeHash` → 原子写回 → 删除该备份；
-2. 找不到且存在备份 → 说明当前内容不是任何记录的「写后状态」（通常被外部改过）→ `CONFLICT`；
-3. 没有任何备份 → `UNDO_UNAVAILABLE`。
+1. 没有备份 → `UNDO_UNAVAILABLE`。最新备份的 `afterHash` 不等于当前内容哈希 → `CONFLICT`，不跨过它向前搜索。
+2. 面板撤销还须匹配归档时返回的 `undoId`（由源文件路径与该次备份名生成的非路径标识）。两个操作即使写后内容相同，也不能互相撤销。保留份数为 0 时不发可用标识。
+3. 校验备份字节的 `beforeHash` 和文档格式，替换前再次检查当前版本，成功后才消费该备份。通用的 `undo --last` 可连续逐步回退；默认、自定义目录均按笔记分区；根目录中的旧版平铺备份不参与新链。
 
-因此连续撤销是「沿链后退」：删备份意味着该操作被消费，上一条备份的 `afterHash` 正好是本次恢复出的状态。若中途外部修改，链断开，撤销拒绝覆盖。
+临时文件同步后以及每次 Windows 重试前，重新读取目标字节并比对版本。外部写入者不参与锁，复核和文件系统替换不是一个原子条件操作；仍不承诺跨应用事务。校验失败不覆盖磁盘上后来写入的内容。
+
+### 分区、锁与只读状态
+
+笔记身份按文件系统实际路径确定，文件尚未创建时解析最近的已有父目录。自定义 `backupDir` 是根目录；快照按完整源路径摘要隔离。锁和进程内队列跟随源笔记，不随根目录改变。替换前核对锁的持有者；旧持有者不会主动释放已变更归属的锁。文件系统不是跨进程事务，长时间阻塞、外部替换和机器崩溃仍需谨慎处理。
+
+设置绑定时先记录配置版本，确认后再持有短期写锁，检查用户配置是否在等待期间变化。成功才更新当前 API 的绑定代次、文件和策略。用户配置保存绝对备份根目录，不把 profile 的覆盖写进用户文件。
+
+`inspectTodoBackups` 与 `GET /backups` 不调用自动修复，不写锁或快照；只读状态可能在并发写入期间过时。实际撤销仍须锁内重新确认。热换绑、同名笔记区分、保留策略、旧版备份和 CLI 兼容说明见 [备份分区与检查](dsh-plugin.md#备份分区与检查)。
 
 ## 读取与今日视图
 
@@ -183,7 +193,7 @@ export function apply(ctx, config) {
 
 `createTodoApi` 只做：
 
-- 前缀白名单动作路由（`/health`、`/list`、`/create`、`/update`、`/toggle`、`/delete`、`/undo`、`/sync`）；
+- 前缀白名单动作路由（`/health`、`/list`、`/backups`、`/setup`、`/create`、`/update`、`/toggle`、`/delete`、`/undo`、`/sync`）；
 - JSON 请求体限制（默认 256 KiB）、类型/字段校验与错误映射；
 - 调用核心文件函数，返回脱敏快照（不含绝对路径、文件正文、备份路径）；
 - 错误详情去掉本地路径字段。
@@ -201,25 +211,38 @@ export function apply(ctx, config) {
 
 客户端服务注入声明 `inject = ['slots', 'sidebarRightTabs', 'sidebarRight']`；`package.json` 的 `dsh.client.inject` 声明加载顺序依赖的三个官方包（slots、sidebar、sidebar-right）。React 通过共享模块表的 `require('react')` / `require('react/jsx-runtime')` 获得，不随 bundle 打包第二份 React。
 
-客户端每 4 秒轮询 `/list`（可见且未编辑时），写操作成功后直接用响应快照更新界面；所有写请求带 `baseRevision`。编辑时暂停轮询以免覆盖草稿；保存冲突时重新载入最新快照但保留草稿。
+- 面板可见、未编辑、未忙时约每 4 秒拉取列表，并在重新聚焦时刷新。进入编辑、写入或选笔记时使以前的读取结果失效。`GET /list` 在 Host 开启自动补号后可能写盘；只读盘点请使用核心只读接口或 `sync --check`。
+- 每个 Host 绑定有独立的 `bindingId`，每次成功换绑或重新启动均更新。进入请求时固定文件、备份目录和绑定标识；校验请求体后再核对绑定。选笔记和已进入存储层的写入互斥，取消不改变标识。配置已写但刷新失败时，旧列表停用。
+- `editor.ts` 保存编辑开始时的字段和版本。冲突时，对每个字段比较「原始 / 本地 / 笔记」：本地没改就采用笔记，只有本地改就保留，两边改成相同值无需再写，改成不同值则由用户选择。核对后再次保存仍受版本保护。绑定变化、任务消失或不在当前视图时，草稿留在原行供复制，禁止向别的目标提交。
+- 任务写请求的内容版本 `baseRevision`、目标版本 `bindingId`、归档快捷撤销的 `undoId` 各有用途，均不代替宿主鉴权。协议及兼容性见 [写操作共同规则](dsh-plugin.md#写操作共同规则)。
 
 ## 失败模式与边界
 
 | 场景 | 行为 | 说明 |
 |---|---|---|
-| 文件被 Obsidian 修改后再从面板保存 | 409 `CONFLICT`；面板刷新快照并保留草稿 | 不丢用户输入，但再次保存会用草稿覆盖该任务编辑字段，这是用户可见的明确选择 |
+| 文件被 Obsidian 修改后再从面板保存 | 409 `CONFLICT`；面板刷新快照并保留草稿 | 只重试已修改的字段；同字段冲突需逐项确认 |
 | Obsidian 在“最终读取校验”后、`rename` 前写入 | 理论窗口内可能 last-writer-wins | 文件系统没有跨进程事务；锁只协调本项目写入者。窗口通常为毫秒级，已用 CAS 尽力缩小 |
 | 进程在 `rename` 后、备份清理前崩溃 | 新文件已生效；旧备份可能多留一份 | 不影响正确性；下次写入按 retention 清理 |
-| 进程在锁文件创建后崩溃 | 30 秒后锁被后续写入者视为陈旧并清理 | 默认写操作很快；超大文件/慢盘可能需要调大 `lockStaleMs`（库 API） |
+| 进程在锁文件创建后崩溃 | 锁默认超过 30 秒才检查是否遗留；活跃进程或权限不足时保留，复核文件身份后才清理 | PID 复用可能导致保守等待。仅面向本机单用户；不同设备不共享进程表 |
 | 文件是 CRLF/BOM | 422 / CLI `UNSUPPORTED_*` | 明确拒绝，不强行重写整个 vault 文件 |
 | 任务缺少/重复 block id | 列表照常返回，`issues` 标注；不可按该 id 定位/编辑；`/sync` 或 `sync` 仅重写受影响任务行 | 首条重复 id 保留，其余分配新 id；缺失的分配新 id |
 | 归档标记不成对/顺序错误 | `MALFORMED_DOCUMENT` | 不会猜测归档区边界 |
 | 指针/表损坏、备份校验失败 | `IO_ERROR` / `UNDO_UNAVAILABLE` / `CONFLICT` | 不覆盖当前文件 |
 | 文件不存在 | `/health` 200 且 `exists:false`；`/list` 与写操作 404 | 面板显示初始化指引；`POST /create` 不会隐式创建文件，需先 `init` |
-| 未配置笔记路径 | `/health` 200 且 `configured:false`；其余 503 `NOT_CONFIGURED` | 插件保持加载，面板显示配置示例 |
+| 未配置笔记路径 | `/health` 200 且 `configured:false`；列表和任务写入 503 `NOT_CONFIGURED` | 插件保持加载，面板可通过 `/setup` 选择笔记 |
 | 外部删掉整个笔记 | 面板轮询发现 `NOT_FOUND` 后显示初始化/缺失页；不会自动重建覆盖 | `init` 由用户显式运行 |
 
+## 候选版检查
+
+- `src/core/regions.js` 为任务、归档、日记投影提供同一套受保护行号，不重排原文。`autoAssignIds: false` 可关闭 DSH profile 的列表自动补号。ID 修复先通过 `sync --dry-run` 检查，保留自定义锚点。
+- `src/diary-sync.js` 在日记锁内备份，并校验待办来源、日记修订、锁归属及写后内容。不能把预览结果当作未来写入的授权或持久事务。
+- `npm run check` 同时检查 NodeNext 使用方、SDK/Host 运行时与声明导出集合、打包清单和相对链接；`npm run test:browser` 另在真实浏览器临时配置中检查面板行为。原生选窗和 DSH 注册生命周期仍须隔离实测。
+
 ## 验证矩阵
+
+下表保留旧版本的验证背景，不是本地候选版的远程 CI 或发布回执。
+
+`tests/backups.test.js` 和 `tests/binding.test.js` 另覆盖分区、保留与配置冲突。`tests/panel-reliability.test.js`（构建产物的交互逻辑、受控时序和真实回环 HTTP）、`tests/reliability.test.js`（写前拒绝、备份及故障注入），并扩充 Host、配置测试。面板测试替代了挂载和 Hook 环境，不等同于真实 DSH UI。下表中的实机记录保留其历史版本范围。
 
 | 范围 | 验证方式 | 结果 |
 |---|---|---|

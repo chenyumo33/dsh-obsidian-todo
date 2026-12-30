@@ -7,7 +7,8 @@
 # 高级部署才在 profile 自己的 cordis.patch.yml 里覆盖同 id 行的 config 非空字段：
 #   vaultPath    Obsidian 库根目录（绝对路径）
 #   notePath     笔记路径：相对 vaultPath，或绝对路径；只填 vaultPath 时用库内 DSH待办.md
-#   backupRetention  备份保留份数，默认 20
+#   autoAssignIds   设为布尔值 false 时，面板刷新只检查 ID；仍可手动修复
+#   backupRetention  仅需固定策略时覆盖；留空使用用户值，未设置时 20
 # 非空字段逐键优先于用户配置；这里的空字符串占位不会覆盖用户配置。
 # 环境变量 DSH_OBSIDIAN_TODO_FILE 仅在 notePath 为空时生效。
 - insert:
@@ -16,4 +17,3 @@
       config:
         vaultPath: ''
         notePath: ''
-        backupRetention: 20

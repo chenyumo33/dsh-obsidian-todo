@@ -1,5 +1,6 @@
 import { ErrorCodes, TodoError } from './errors.js';
 import { isValidDate } from './dates.js';
+import { literalLines } from './regions.js';
 import { isValidId } from './ids.js';
 
 /** Managed archive markers. Lines equal to these markers are reserved. */
@@ -36,6 +37,9 @@ export const EMOJI_DATE_FIELD = Object.freeze(
 
 const TASK_LINE_PATTERN = /^- \[([ xX])\](?: (.*))?$/;
 const ID_AT_END_PATTERN = /(?:^|[ \t])\^(td-\d{8}-[a-z0-9]{6})[ \t]*$/;
+// A custom Obsidian anchor (or a malformed td- anchor) is user data.
+// Never append a second ID, and never rewrite the original identifier.
+const BLOCK_ANCHOR = /(?:^|[ \t])\^[A-Za-z0-9-]+[ \t]*$/;
 const DATE_MARKER_SOURCE = `(${DATE_FIELDS.map(([, emoji]) => emoji).join('|')})\\uFE0F?[ \\t]*(\\d{4}-\\d{2}-\\d{2})(?=[ \\t]|$)`;
 const PRIORITY_SOURCE = `(${Object.values(PRIORITY_EMOJI).join('|')})\\uFE0F?`;
 const EMPTY_METADATA = Object.freeze({
@@ -62,9 +66,10 @@ export function isArchiveMarker(line) {
  * @returns {boolean} true when serializing this title would re-parse as metadata
  */
 export function containsReservedMetadata(title) {
-  const datePattern = new RegExp(DATE_MARKER_SOURCE, 'u');
-  const dateMatch = datePattern.exec(title);
-  if (dateMatch && isValidDate(dateMatch[2])) return true;
+  // Invalid dates stay literal; a later valid marker is still reserved.
+  for (const match of title.matchAll(new RegExp(DATE_MARKER_SOURCE, 'gu'))) {
+    if (isValidDate(match[2])) return true;
+  }
   return new RegExp(PRIORITY_SOURCE, 'u').test(title);
 }
 
@@ -211,26 +216,27 @@ export function dedentDetail(lines) {
  * @param {number} from inclusive line index
  * @param {number} to exclusive line index
  * @param {boolean} archived
+ * @param {Set<number>} hidden
  * @returns {object[]}
  */
-function parseRegion(records, from, to, archived) {
+function parseRegion(records, from, to, archived, hidden) {
   const tasks = [];
   let i = from;
   while (i < to) {
-    const parsed = parseTaskLine(records[i].text);
+    const parsed = hidden.has(i) ? null : parseTaskLine(records[i].text);
     if (!parsed) {
       i += 1;
       continue;
     }
     const continuation = [];
     let j = i + 1;
-    while (j < to) {
+    while (j < to && !hidden.has(j)) {
       const text = records[j].text;
       if (parseTaskLine(text)) break;
       if (text.trim() === '') {
         let k = j;
         while (k < to && records[k].text.trim() === '') k += 1;
-        if (k < to && /^[ \t]/.test(records[k].text)) {
+        if (k < to && !hidden.has(k) && /^[ \t]/.test(records[k].text)) {
           while (j < k) {
             continuation.push(records[j].text);
             j += 1;
@@ -270,9 +276,11 @@ export function parseDocument(text) {
   assertTodoText(text);
   const { lines, trailingNewline } = splitLinesWithOffsets(text);
 
+  const hidden = literalLines(lines);
   const starts = [];
   const ends = [];
   for (let i = 0; i < lines.length; i += 1) {
+    if (hidden.has(i)) continue;
     const trimmed = lines[i].text.trim();
     if (trimmed === ARCHIVE_START) starts.push(i);
     else if (trimmed === ARCHIVE_END) ends.push(i);
@@ -295,7 +303,7 @@ export function parseDocument(text) {
     let headingLine = null;
     let cursor = starts[0] - 1;
     while (cursor >= 0 && lines[cursor].text.trim() === '') cursor -= 1;
-    if (cursor >= 0 && lines[cursor].text.trim() === '## 归档') headingLine = cursor;
+    if (cursor >= 0 && !hidden.has(cursor) && lines[cursor].text.trim() === '## 归档') headingLine = cursor;
     archive = {
       startMarkerLine: starts[0],
       endMarkerLine: ends[0],
@@ -308,12 +316,12 @@ export function parseDocument(text) {
   let archivedTasks;
   if (archive) {
     tasks = [
-      ...parseRegion(lines, 0, archive.startMarkerLine, false),
-      ...parseRegion(lines, archive.endMarkerLine + 1, lines.length, false),
+      ...parseRegion(lines, 0, archive.startMarkerLine, false, hidden),
+      ...parseRegion(lines, archive.endMarkerLine + 1, lines.length, false, hidden),
     ];
-    archivedTasks = parseRegion(lines, archive.startMarkerLine + 1, archive.endMarkerLine, true);
+    archivedTasks = parseRegion(lines, archive.startMarkerLine + 1, archive.endMarkerLine, true, hidden);
   } else {
-    tasks = parseRegion(lines, 0, lines.length, false);
+    tasks = parseRegion(lines, 0, lines.length, false, hidden);
     archivedTasks = [];
   }
   tasks.sort((a, b) => a.line - b.line);
@@ -331,7 +339,10 @@ export function parseDocument(text) {
   const duplicateIds = [];
   for (const task of allTasks) {
     if (!task.id) {
-      issues.push({ code: 'missing-id', line: task.line + 1, message: '任务缺少合法的 block id。' });
+      const line = task.line + 1;
+      issues.push(BLOCK_ANCHOR.test(lines[task.line].text)
+        ? { code: 'missing-id', line, protected: true, message: '已有自定义或格式异常的块 ID，已保留。请先在原笔记中核对引用。' }
+        : { code: 'missing-id', line, message: '任务缺少合法的 block id。' });
     }
   }
   for (const [id, holders] of byId) {
@@ -384,6 +395,9 @@ export function normalizeTitle(value) {
   if (title === '') {
     throw new TodoError(ErrorCodes.VALIDATION_ERROR, '标题不能为空。');
   }
+  if (BLOCK_ANCHOR.test(title)) {
+    throw new TodoError(ErrorCodes.VALIDATION_ERROR, '标题末尾已有块 ID。请勿在标题中手动追加第二个 ID。');
+  }
   if (containsReservedMetadata(title)) {
     throw new TodoError(
       ErrorCodes.VALIDATION_ERROR,
@@ -413,6 +427,14 @@ export function normalizeDetail(value) {
     throw new TodoError(ErrorCodes.VALIDATION_ERROR, '详情不能包含 NUL 字符。');
   }
   const lines = text.split('\n');
+  // parseDocument trims each line when recognizing archive boundaries.
+  // Reject even a balanced pair here: it could silently capture other tasks.
+  if (lines.some(isArchiveMarker)) {
+    throw new TodoError(
+      ErrorCodes.VALIDATION_ERROR,
+      '详情里不能单独放一行归档区标记。请在标记前加说明文字，或移除该行。',
+    );
+  }
   while (lines.length > 0 && lines[0].trim() === '') lines.shift();
   while (lines.length > 0 && lines[lines.length - 1].trim() === '') lines.pop();
   return lines.join('\n');
@@ -451,6 +473,9 @@ export function serializeTask(task) {
     throw new TodoError(ErrorCodes.VALIDATION_ERROR, '标题不能包含换行或 NUL。');
   }
   const title = task.title.replace(/[ \t]+/g, ' ').trim();
+  if (BLOCK_ANCHOR.test(title)) {
+    throw new TodoError(ErrorCodes.VALIDATION_ERROR, '标题末尾已有块 ID。请勿在标题中手动追加第二个 ID。');
+  }
   if (containsReservedMetadata(title)) {
     throw new TodoError(
       ErrorCodes.VALIDATION_ERROR,

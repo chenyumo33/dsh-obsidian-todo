@@ -1,11 +1,16 @@
 #!/usr/bin/env node
 import * as fsp from 'node:fs/promises';
 import path from 'node:path';
+import { backupOptions } from '../binding.js';
+import { resolveTodoConfig } from '../config.js';
+import { readUserConfig } from '../user-config.js';
 import { ErrorCodes, TodoError, isTodoError, toTodoError } from '../core/errors.js';
 import { addDays, todayLocal } from '../core/dates.js';
 import {
   addTodoFile,
   archiveTodoFile,
+  backupLocation,
+  inspectTodoBackups,
   atomicWriteFile,
   ensureTodoIdsFile,
   initTodoFile,
@@ -15,7 +20,7 @@ import {
   updateTodoFile,
   watchTodoFile,
 } from '../core/store.js';
-import { getTaskInText } from '../core/document.js';
+import { ensureIdsInText, getTaskInText } from '../core/document.js';
 import { getTodayView } from '../core/today.js';
 import { renderWikilinkProjection } from '../projections.js';
 import { PACKAGE_NAME, VERSION } from '../version.js';
@@ -33,7 +38,7 @@ class UsageError extends Error {
 const HELP = `dsh-todo ${VERSION} — Obsidian Markdown 个人待办命令行
 
 用法：
-  dsh-todo <命令> --file <待办.md> [选项] [--json]
+  dsh-todo <命令> (--file <待办.md> | --bound) [选项] [--json]
   （也可用环境变量 DSH_OBSIDIAN_TODO_FILE 指定文件）
 
 命令：
@@ -46,18 +51,23 @@ const HELP = `dsh-todo ${VERSION} — Obsidian Markdown 个人待办命令行
   undo <id>            把已完成的任务恢复为未完成（清除 ✅）
   undo [--last]        撤销上一次文件写操作（含移除归档），依赖备份链
   remove <id>          软删除：移入文末归档区；可用 undo 恢复
-  sync                 修复缺失/重复的 block id；--check 只检查不写入
+  backups [--history]  只读核对当前分区及最近备份；--history 按时间倒序逐份校验
+  sync                 修复缺失/重复 ID，保留已有自定义 ID；--check 只检查，--dry-run 预览
   project              输出今日待办的 wikilink 日记投影（不写日记）
   watch                轮询监视文件变化；--interval <ms> 调整间隔
   demo                 在空目录生成可直接试用的示例库（默认 ./dsh-todo-demo）
 
 全局选项：
   -f, --file <path>    待办 Markdown 文件（任意路径）
+  --bound              显式使用 setup 保存的用户绑定与备份策略（不读取 DSH profile）
+  --backup-dir <path>  指定自定义备份根目录，按笔记分区
+  --backup-retention N 指定 0–1000 的保留份数，0 表示成功写入后不保留
   --json               机器可读 JSON 输出（错误也会是 JSON）
   --help, -h           显示本帮助
   --version, -v        显示版本
 
 示例：
+  dsh-todo backups --bound --history --json
   dsh-todo init --file notes/我的待办.md
   dsh-todo add "写周报" --file notes/我的待办.md --detail "整理本周进展" --due 2026-01-03 --priority high
   dsh-todo list --today --file notes/我的待办.md
@@ -74,7 +84,7 @@ function parseGlobal(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
     const nextValue = (name) => {
-      if (i + 1 >= argv.length) throw new UsageError(`${name} 需要一个值。`);
+      if (i + 1 >= argv.length || argv[i + 1].startsWith('--')) throw new UsageError(`${name} 需要一个值。`);
       i += 1;
       return argv[i];
     };
@@ -83,6 +93,11 @@ function parseGlobal(argv) {
     else if (token === '--version' || token === '-v') global.version = true;
     else if (token === '--file' || token === '-f') global.file = nextValue(token);
     else if (token.startsWith('--file=')) global.file = token.slice('--file='.length);
+    else if (token === '--bound') global.bound = true;
+    else if (token === '--backup-dir') global.backupDir = nextValue(token);
+    else if (token.startsWith('--backup-dir=')) global.backupDir = token.slice('--backup-dir='.length);
+    else if (token === '--backup-retention') global.backupRetention = nextValue(token);
+    else if (token.startsWith('--backup-retention=')) global.backupRetention = token.slice('--backup-retention='.length);
     else if (token === '--interval') global.interval = nextValue(token);
     else if (token.startsWith('--interval=')) global.interval = token.slice('--interval='.length);
     else rest.push(token);
@@ -236,11 +251,46 @@ export async function main(argv, io = {}) {
     const tokens = rest.slice(1);
     const jsonOut = (body) => stdout(formatJson(body));
     const textOut = (text) => stdout(text.endsWith('\n') ? text : `${text}\n`);
-    let file;
+    if (global.bound && global.file !== null) throw new UsageError('--bound 和 --file 只能二选一。');
+    if (global.file !== null && !global.file.trim()) throw new UsageError('--file 不能为空。');
+    const optionsForStore = backupOptions(global);
     const needFile = () => {
-      file = resolveFile(global.file);
-      return file;
+      // Standalone commands never silently pick up an installed binding.
+      if (!global.bound) return resolveFile(global.file);
+      const saved = resolveTodoConfig(readUserConfig(), {});
+      if (!saved.filePath) throw new UsageError('没有已保存的用户绑定，请先运行 dsh-todo-setup。');
+      optionsForStore.backupDir ??= saved.backupDir ?? undefined;
+      optionsForStore.backupRetention ??= saved.backupRetention;
+      return saved.filePath;
     };
+
+    if (command === 'backups') {
+      const { options, positionals } = parseCommand(tokens, { flags: ['history'] });
+      expectPositionals(positionals, 0, 0, 'backups 不接受位置参数。');
+      const target = needFile();
+      const { noteKey, revision, ...backups } = await inspectTodoBackups(target, {
+        ...optionsForStore, includeHistory: options.history === true,
+      });
+      const { directory: backupDirectory } = backupLocation(target, optionsForStore.backupDir);
+      if (global.json) {
+        jsonOut({ ok: true, file: target, noteKey, revision, backupDirectory, backups });
+      } else {
+        const labels = {
+          empty: '暂无备份', ready: '最新备份与笔记匹配', diverged: '笔记已变化，不可直接撤销', damaged: '最新备份校验失败',
+          missing: '源笔记已移走或缺失，未自动重建',
+        };
+        textOut(`笔记：${target} · ${noteKey}`);
+        textOut(`备份分区：${backupDirectory}`);
+        textOut(`保留 ${backups.count} / ${backups.retention} 份 · ${labels[backups.status]}`);
+        for (const item of backups.history ?? []) {
+          const verdict = item.integrity === 'ok' ? `${item.bytes} B · 校验通过` : '校验失败';
+          textOut(`${item.at} · ${verdict} · ${item.name}`);
+        }
+        if (backups.latestAt) textOut(`最近备份：${backups.latestAt}`);
+        if (backups.legacyCount) textOut(`旧版未分区备份 ${backups.legacyCount} 份，未认领、未清理。`);
+      }
+      return 0;
+    }
 
     if (command === 'init') {
       const { positionals } = parseCommand(tokens);
@@ -300,7 +350,7 @@ export async function main(argv, io = {}) {
         textOut(`待办 · ${snapshot.filePath} · 活动 ${snapshot.tasks.length} 条，归档 ${snapshot.archivedTasks.length} 条 · revision ${snapshot.revision.slice(0, 12)}`);
         textOut(renderTable(allTasks, { showArchived: true }));
         if (snapshot.issues.length > 0) {
-          textOut(`提示：有 ${snapshot.issues.length} 个 ID 问题，运行 dsh-todo sync --file "${target}" 修复。`);
+          textOut(`提示：有 ${snapshot.issues.length} 个 ID 问题，运行 dsh-todo sync --dry-run --file "${target}" 预览并核对保留项。`);
         }
       }
       return 0;
@@ -356,7 +406,7 @@ export async function main(argv, io = {}) {
         ...(options.completed ? { completed: true } : {}),
       };
       const target = needFile();
-      const result = await addTodoFile(target, input);
+      const result = await addTodoFile(target, input, optionsForStore);
       if (global.json) {
         jsonOut({
           ok: true,
@@ -392,7 +442,7 @@ export async function main(argv, io = {}) {
       if (options.priority !== undefined) patch.priority = nullable(options.priority);
       if (Object.keys(patch).length === 0) throw new UsageError('edit 至少需要一个修改项。');
       const target = needFile();
-      const result = await updateTodoFile(target, positionals[0], patch);
+      const result = await updateTodoFile(target, positionals[0], patch, optionsForStore);
       if (global.json) {
         jsonOut({ ok: true, changed: result.changed, revision: result.revision, task: result.task });
       } else {
@@ -405,7 +455,7 @@ export async function main(argv, io = {}) {
       const { positionals } = parseCommand(tokens);
       expectPositionals(positionals, 1, 1, '用法：dsh-todo done <id> --file <path>');
       const target = needFile();
-      const result = await toggleTodoFile(target, positionals[0], { completed: true });
+      const result = await toggleTodoFile(target, positionals[0], { ...optionsForStore, completed: true });
       if (global.json) {
         jsonOut({ ok: true, changed: result.changed, revision: result.revision, task: result.task });
       } else {
@@ -420,14 +470,14 @@ export async function main(argv, io = {}) {
       if (options.last && positionals.length > 0) throw new UsageError('undo --last 不接受任务 id。');
       const target = needFile();
       if (positionals.length === 1) {
-        const result = await toggleTodoFile(target, positionals[0], { completed: false });
+        const result = await toggleTodoFile(target, positionals[0], { ...optionsForStore, completed: false });
         if (global.json) {
           jsonOut({ ok: true, action: 'reopen', changed: result.changed, revision: result.revision, task: result.task });
         } else {
           textOut(result.changed ? `已恢复为未完成：${result.task.id}：${result.task.title}` : `本来就是未完成：${result.task.id}`);
         }
       } else {
-        const result = await undoTodoFile(target);
+        const result = await undoTodoFile(target, optionsForStore);
         if (global.json) jsonOut({ ok: true, action: 'undo-last', ...result });
         else textOut(`已撤销上一次操作，文件恢复到 revision ${result.revision.slice(0, 12)}。`);
       }
@@ -438,20 +488,37 @@ export async function main(argv, io = {}) {
       const { positionals } = parseCommand(tokens);
       expectPositionals(positionals, 1, 1, '用法：dsh-todo remove <id> --file <path>');
       const target = needFile();
-      const result = await archiveTodoFile(target, positionals[0]);
+      const result = await archiveTodoFile(target, positionals[0], optionsForStore);
       if (global.json) {
         jsonOut({ ok: true, changed: result.changed, revision: result.revision, task: result.task, archivedFromId: result.archivedFromId });
       } else {
         textOut(`已移入归档：${result.task.id}：${result.task.title}`);
-        textOut('需要撤销时运行：dsh-todo undo --file "' + target + '"');
+        textOut(result.undoId
+          ? '可用 dsh-todo undo --last 撤销最近一步，请沿用本次笔记与备份选项。'
+          : '保留数为 0，本次归档没有可撤销的备份。');
       }
       return 0;
     }
 
     if (command === 'sync') {
-      const { options, positionals } = parseCommand(tokens, { flags: ['check'] });
+      const { options, positionals } = parseCommand(tokens, { flags: ['check', 'dry-run'] });
+      if (options.check && options['dry-run']) throw new UsageError('--check 与 --dry-run 只能二选一。');
       expectPositionals(positionals, 0, 0, 'sync 不接受位置参数。');
       const target = needFile();
+      if (options['dry-run']) {
+        const { text, revision, issues } = await listTodosFile(target);
+        const { changed, assignments } = ensureIdsInText(text);
+        if (global.json) {
+          jsonOut({ ok: true, dryRun: true, changed, revision, assignments, issues });
+        } else {
+          textOut(`预览：将修复 ${assignments.length} 行，不写文件。正式执行时将重新生成 ID。`);
+          for (const item of assignments) {
+            textOut(`  - 第 ${item.line} 行：${item.oldId ? '重复' : '缺失'}${item.archived ? '（归档）' : ''}`);
+          }
+          for (const issue of issues.filter((i) => i.protected)) textOut(`  - 第 ${issue.line} 行：${issue.message}`);
+        }
+        return 0;
+      }
       if (options.check) {
         const snapshot = await listTodosFile(target);
         const ok = snapshot.issues.length === 0;
@@ -462,11 +529,11 @@ export async function main(argv, io = {}) {
         } else {
           textOut(`发现 ${snapshot.issues.length} 个 ID 问题：`);
           for (const issue of snapshot.issues) textOut(`  - 第 ${issue.line ?? (issue.lines ?? []).join('/')} 行：${issue.message}`);
-          textOut(`运行 dsh-todo sync --file "${target}" 修复。`);
+          if (snapshot.issues.some((i) => !i.protected)) textOut(`运行 dsh-todo sync --file "${target}" 修复。`);
         }
         return ok ? 0 : 1;
       }
-      const result = await ensureTodoIdsFile(target);
+      const result = await ensureTodoIdsFile(target, optionsForStore);
       if (global.json) {
         jsonOut({ ok: true, changed: result.changed, revision: result.revision, assignments: result.assignments, issues: result.issues });
       } else if (result.changed) {
@@ -474,8 +541,11 @@ export async function main(argv, io = {}) {
         for (const item of result.assignments) {
           textOut(`  - 第 ${item.line} 行：${item.oldId ?? '(无)'} → ${item.newId}${item.archived ? '（归档）' : ''}`);
         }
-      } else {
+      } else if (!result.issues.length) {
         textOut('ID 全部有效，无需修复。');
+      }
+      if (!global.json) {
+        for (const issue of result.issues) textOut(`第 ${issue.line} 行：${issue.message}`);
       }
       return 0;
     }
@@ -488,7 +558,7 @@ export async function main(argv, io = {}) {
       const noteName = options.note ?? path.basename(target).replace(/\.md$/i, '');
       const date = options.date ?? todayLocal();
       const view = getTodayView(snapshot.tasks, date);
-      const markdown = renderWikilinkProjection({ noteName, date, source: snapshot.tasks });
+      const markdown = renderWikilinkProjection({ noteName, date, source: snapshot.document });
       if (global.json) {
         jsonOut({ ok: true, noteName, date, counts: view.counts, markdown });
       } else {

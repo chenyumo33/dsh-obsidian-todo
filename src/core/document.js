@@ -281,10 +281,18 @@ export function updateTaskInText(text, id, patch, { now = new Date() } = {}) {
   if (fieldsEqual(nextFields, existing)) {
     return { text, changed: false, task: taskFields(existing) };
   }
-  const block = serializeTask({ ...nextFields, id: existing.id });
-  const startOffset = doc.lines[existing.line].start;
-  const endOffset = doc.lines[existing.endLine - 1].end;
-  const next = text.slice(0, startOffset) + block + text.slice(endOffset);
+  // Preserve the bytes of the untouched half of a task. A title change
+  // must not normalize an externally edited detail's tabs or whitespace.
+  const first = doc.lines[existing.line];
+  const end = doc.lines[existing.endLine - 1].end;
+  const serialized = serializeTask({ ...nextFields, id: existing.id });
+  const lineBreak = serialized.indexOf('\n');
+  const headerChanged = COMPARE_FIELDS.some((field) => field !== 'detail' && nextFields[field] !== existing[field]);
+  const header = headerChanged ? serialized.split('\n', 1)[0] : first.text;
+  const detail = nextFields.detail === existing.detail
+    ? text.slice(first.end, end)
+    : lineBreak < 0 ? '' : serialized.slice(lineBreak);
+  const next = text.slice(0, first.start) + header + detail + text.slice(end);
   return {
     text: next,
     changed: true,
@@ -367,9 +375,11 @@ export function ensureIdsInText(text, { now = new Date(), randomBytes } = {}) {
   const doc = parseDocument(text);
   const reserved = new Set(doc.allTasks.map((task) => task.id).filter((id) => isValidId(id)));
   const seen = new Set();
+  const protectedLines = new Set(doc.issues.filter((issue) => issue.protected).map((issue) => issue.line));
   /** @type {{ task: object, newId: string }[]} */
   const changes = [];
   for (const task of doc.allTasks) {
+    if (protectedLines.has(task.line + 1)) continue;
     if (task.id && !seen.has(task.id)) {
       seen.add(task.id);
       continue;
@@ -390,7 +400,11 @@ export function ensureIdsInText(text, { now = new Date(), randomBytes } = {}) {
   const assignments = [];
   for (const { task, newId } of changes) {
     const record = doc.lines[task.line];
-    const newLine = serializeTask({ ...task, id: newId }).split('\n')[0];
+    // Replace just the suffix. Re-serializing a hand-edited line would
+    // collapse spaces and silently reorder or discard repeated metadata.
+    const end = record.text.replace(/[ \t]+$/, '').length;
+    const start = task.id ? end - task.id.length : end;
+    const newLine = record.text.slice(0, start) + (task.id ? '' : ' ^') + newId + record.text.slice(end);
     pieces.push(text.slice(cursor, record.start), newLine);
     cursor = record.end;
     assignments.push({

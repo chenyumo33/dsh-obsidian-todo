@@ -201,3 +201,21 @@ test('setup CLI: invalid input never writes or changes user config', async (t) =
   assert.match(fresh.stderr, /必须同时提供 --vault/);
   await assert.rejects(fs.access(freshCfg));
 });
+
+test('M1: a vault note whose name starts with ~ is not a file in the process directory', async (t) => {
+  const dir = await makeTempDir('dsh-todo-literal-tilde-');
+  t.after(() => cleanupDir(dir));
+  const vault = path.join(dir, '专用库');
+  const config = path.join(dir, '绑定.json');
+  const name = '~会议.md';
+  const intended = path.join(vault, name);
+  await fs.mkdir(vault);
+  await fs.writeFile(intended, '# 库内\n');
+  await fs.writeFile(path.join(dir, name), '# 同名\n');
+  const env = { DSH_OBSIDIAN_TODO_CONFIG: config };
+  const selected = setupJson(await runSetup(['--vault', vault, '--note', name, '--json'], { cwd: dir, env }));
+  assert.equal(selected.noteFile, intended);
+  assert.equal(resolveTodoConfig(readUserConfig(env), {}, dir).filePath, intended);
+  assert.equal(resolveTodoConfig({ vaultPath: vault, notePath: name }, {}, dir).filePath, intended);
+  assert.equal((await fs.readFile(path.join(dir, name), 'utf8')), '# 同名\n');
+});

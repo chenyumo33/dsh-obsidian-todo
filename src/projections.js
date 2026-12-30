@@ -1,6 +1,7 @@
 import { ErrorCodes, TodoError } from './core/errors.js';
 import { assertDate } from './core/dates.js';
-import { assertTodoText, splitLinesWithOffsets } from './core/markdown.js';
+import { literalLines } from './core/regions.js';
+import { assertTodoText, parseDocument, splitLinesWithOffsets } from './core/markdown.js';
 import { getTodayView } from './core/today.js';
 
 export const PROJECTION_START = '<!-- dsh-todo:projection:start -->';
@@ -16,7 +17,7 @@ function normalizeNoteTarget(noteName) {
     throw new TodoError(ErrorCodes.VALIDATION_ERROR, 'noteName 不能为空。');
   }
   const target = noteName.trim().replace(/\.md$/i, '');
-  if (/[#^[\]|\r\n]/.test(target)) {
+  if (!target || /[#^[\]|\r\n\0]/.test(target)) {
     throw new TodoError(
       ErrorCodes.VALIDATION_ERROR,
       'noteName 不能包含 # ^ [ ] | 或换行；请只传笔记名或文件夹/笔记名。',
@@ -55,7 +56,19 @@ function linkAlias(title) {
 export function renderWikilinkProjection({ noteName, date, source }) {
   const target = normalizeNoteTarget(noteName);
   assertDate(date, 'date');
-  const view = getTodayView(source, date);
+  // Check the complete note before filtering: archived, future and done
+  // rows can all make an otherwise valid Obsidian block reference ambiguous.
+  const parsed = typeof source === 'string' ? parseDocument(source) : source;
+  const rows = Array.isArray(parsed) ? parsed : [...(parsed?.tasks ?? []), ...(parsed?.archivedTasks ?? [])];
+  const seen = new Set();
+  for (const { id } of rows) {
+    if (!id) continue;
+    if (seen.has(id)) {
+      throw new TodoError(ErrorCodes.DUPLICATE_ID, '待办里有重复的块 ID。请先运行 sync --check 核对，再生成投影。', { id });
+    }
+    seen.add(id);
+  }
+  const view = getTodayView(parsed, date);
   const lines = [
     PROJECTION_START,
     `### 今日待办 · ${date}`,
@@ -99,10 +112,22 @@ export function upsertProjectionBlock(diaryText, projectionBlock) {
     throw new TodoError(ErrorCodes.VALIDATION_ERROR, 'projectionBlock 必须使用 LF 且不能带 BOM。');
   }
   const block = projectionBlock.replace(/\n+$/, '');
+  const blockLines = block.split('\n');
+  if (block.includes('\0') || blockLines[0] !== PROJECTION_START || blockLines.at(-1) !== PROJECTION_END ||
+      blockLines.slice(1, -1).some((s) => [PROJECTION_START, PROJECTION_END].includes(s.trim()))) {
+    throw new TodoError(ErrorCodes.VALIDATION_ERROR, '投影内容必须由一对完整的投影标记包围。');
+  }
+  try {
+    literalLines(blockLines.map((text) => ({ text })));
+  } catch (error) {
+    throw new TodoError(ErrorCodes.VALIDATION_ERROR, '投影内容包含未闭合的 Markdown 区域。', {}, error);
+  }
   const { lines } = splitLinesWithOffsets(diaryText);
+  const hidden = literalLines(lines);
   const starts = [];
   const ends = [];
   for (let i = 0; i < lines.length; i += 1) {
+    if (hidden.has(i)) continue;
     const trimmed = lines[i].text.trim();
     if (trimmed === PROJECTION_START) starts.push(i);
     else if (trimmed === PROJECTION_END) ends.push(i);

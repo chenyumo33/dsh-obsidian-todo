@@ -1,6 +1,8 @@
 export { ErrorCodes, TodoError, isTodoError, toTodoError } from './core/errors.js';
 export {
   DATE_PATTERN,
+  assertDate,
+  compareOptionalDates,
   dateToUtcMs,
   addDays,
   daysBetween,
@@ -9,13 +11,20 @@ export {
   normalizeOptionalDate,
   todayLocal,
 } from './core/dates.js';
-export { ID_PATTERN, assertId, generateId, idDate, isValidId } from './core/ids.js';
+export {
+  ID_PATTERN, ID_SUFFIX_ALPHABET, ID_SUFFIX_LENGTH, assertId, dateStamp, generateId, idDate, isValidId,
+} from './core/ids.js';
 export {
   ARCHIVE_START,
   ARCHIVE_END,
   PRIORITY_EMOJI,
   EMOJI_PRIORITY,
   DATE_FIELDS,
+  EMOJI_DATE_FIELD,
+  assertTodoText,
+  dedentDetail,
+  isArchiveMarker,
+  splitLinesWithOffsets,
   containsReservedMetadata,
   parseTaskLine,
   parseDocument,
@@ -26,6 +35,7 @@ export {
   publicTask,
 } from './core/markdown.js';
 export {
+  taskFields,
   applyTaskPatch,
   findTask,
   getTaskInText,
@@ -50,6 +60,7 @@ export {
   atomicWriteFile,
   initTodoFile,
   defaultBackupDir,
+  inspectTodoBackups,
   readTodoFile,
   listTodosFile,
   mutateTodoFile,

@@ -1,6 +1,21 @@
+import { randomInt } from 'node:crypto';
+import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+
+// Some Windows dynamic ranges include ports blocked by fetch. Pick a
+// private high port, retrying only bind failures, never a failed request.
+export async function listenLoopback(server) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await once(server.listen(randomInt(49152, 65536), '127.0.0.1'), 'listening');
+      return;
+    } catch (error) {
+      if (attempt >= 9 || !['EADDRINUSE', 'EACCES'].includes(error.code)) throw error;
+    }
+  }
+}
 
 export async function makeTempDir(prefix = 'dsh-todo-test-') {
   return fs.mkdtemp(path.join(os.tmpdir(), prefix));

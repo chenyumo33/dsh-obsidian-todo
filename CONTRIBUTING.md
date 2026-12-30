@@ -29,10 +29,14 @@ npm run check
 
 ```bash
 npm run build      # 重新生成 lib/client.js
-npm run typecheck  # tsc --noEmit 检查客户端 TSX
-npm test           # Node 内置测试运行器
-npm run check      # 以上三步串行执行
+npm run typecheck  # TSX + NodeNext 实际使用方，含 Host 和侧效应入口
+npm test           # Node 内置测试，含编译后面板事件
+npm run check:pack # 实际 npm 清单、包内文档链接、声明和运行时导出
+npm run check      # 以上四步串行执行
+npm run test:browser # 独立 Chrome：检查窄栏、操作按钮对比度、键盘切换
 ```
+
+浏览器测试使用临时配置和本地页面，不连接桌面服务。如果 Chrome 不在默认位置，设置 `CHROME_PATH` 为已安装的 Chrome 可执行文件。CI 矩阵为 Ubuntu/Windows × Node 22/24。桌面原生窗口另按[隔离清单](docs/dsh-plugin.md#人工验收清单)验收。不要拿日用笔记或日记做回归样本。
 
 提交 `src/client/` 改动时，把重新构建的 `lib/client.js` 一并提交。CI 会在构建后执行 `git diff --exit-code -- lib/client.js`，确保产物与源码一致。
 

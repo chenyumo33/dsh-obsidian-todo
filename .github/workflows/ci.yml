@@ -19,10 +19,12 @@ jobs:
         node: [22, 24]
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: ${{ matrix.node }}
           cache: npm
@@ -36,11 +38,14 @@ jobs:
       - name: Verify committed bundle matches source
         run: git diff --exit-code -- lib/client.js
 
-      - name: Typecheck client TSX
+      - name: Typecheck TSX and public NodeNext consumer
         run: npm run typecheck
 
       - name: Run tests
         run: npm test
 
-      - name: Verify npm package contents
-        run: npm pack --dry-run
+      - name: Exercise compiled panel in headless Chrome (no DSH profile)
+        run: npm run test:browser
+
+      - name: Verify runtime exports, packed entry points and documentation links
+        run: npm run check:pack

@@ -6,5 +6,6 @@
 vaultPath: "/home/you/Documents/Obsidian/MyVault"
 notePath: "我的待办.md"
 # 可选：
-# backupRetention: 20
+# backupDir: "/home/you/Documents/TodoBackups"  # 根目录；每个源文件独立分区
+# backupRetention: 20  # 仅希望强制覆盖用户策略时填写
 # maxBodyBytes: 262144

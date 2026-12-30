@@ -1,9 +1,13 @@
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { ErrorCodes, TodoError, isTodoError } from '../core/errors.js';
 import { publicTask } from '../core/markdown.js';
+import { canonicalPath } from '../core/paths.js';
 import {
   addTodoFile,
   archiveTodoFile,
+  backupLocation,
+  inspectTodoBackups,
   ensureTodoIdsFile,
   readTodoFile,
   toggleTodoFile,
@@ -50,7 +54,7 @@ const ERROR_STATUS = Object.freeze({
  */
 function safeDetails(details) {
   if (!details || typeof details !== 'object') return {};
-  const blocked = new Set(['filePath', 'lockPath', 'backupPath', 'path', 'backup']);
+  const blocked = new Set(['filePath', 'lockPath', 'backupPath', 'path', 'backup', 'backupDir', 'directory', 'backupDirectory']);
   return Object.fromEntries(Object.entries(details).filter(([key]) => !blocked.has(key)));
 }
 
@@ -138,14 +142,16 @@ function noteNameOf(filePath) {
 
 /**
  * @param {object} snapshot
- * @param {string} filePath
+ * @param {{file: string, id: string, noteKey: string}} target
  */
-function snapshotPayload(snapshot, filePath) {
+function snapshotPayload(snapshot, target) {
   return {
     revision: snapshot.revision,
     mtimeMs: snapshot.mtimeMs,
     size: snapshot.size,
-    noteName: noteNameOf(filePath),
+    noteName: noteNameOf(target.file),
+    bindingId: target.id,
+    noteKey: target.noteKey,
     tasks: snapshot.tasks,
     archivedCount: snapshot.archivedTasks.length,
     issues: snapshot.issues,
@@ -156,10 +162,10 @@ function snapshotPayload(snapshot, filePath) {
 
 /**
  * @param {object} result
- * @param {string} filePath
+ * @param {{file: string, id: string, noteKey: string}} target
  * @param {Record<string, unknown>} [extra]
  */
-function mutationPayload(result, filePath, extra = {}) {
+function mutationPayload(result, target, extra = {}) {
   const tasks = result.tasks ?? [];
   const archivedCount = result.archivedTasks?.length ?? 0;
   return {
@@ -169,7 +175,9 @@ function mutationPayload(result, filePath, extra = {}) {
     revision: result.revision,
     mtimeMs: result.mtimeMs,
     size: result.size,
-    noteName: noteNameOf(filePath),
+    noteName: noteNameOf(target.file),
+    bindingId: target.id,
+    noteKey: target.noteKey,
     tasks,
     archivedCount,
     issues: result.issues ?? [],
@@ -177,6 +185,14 @@ function mutationPayload(result, filePath, extra = {}) {
     counts: countsOf(tasks),
     ...extra,
   };
+}
+
+// Filesystem and native picker errors can contain absolute user paths in
+// their message, even after details have been filtered.
+function responseMessage(error) {
+  return error.code === ErrorCodes.IO_ERROR
+    ? '待办操作失败，请检查笔记、备份目录和本地配置。'
+    : error.message;
 }
 
 /**
@@ -191,12 +207,12 @@ function mutationPayload(result, filePath, extra = {}) {
  *
  * @param {object} options
  * @param {string | null} options.filePath configured note path, or null when unconfigured
- * @param {string | null} [options.backupDir]
+ * @param {string | null} [options.backupDir] optional root, partitioned by source note
  * @param {number} [options.backupRetention]
  * @param {number} [options.maxBodyBytes]
  * @param {string} [options.basePath]
  * @param {boolean} [options.autoAssignIds] When true, GET /list repairs missing/duplicate task ids before returning.
- * @param {() => Promise<{ cancelled?: boolean, filePath?: string | null, backupDir?: string | null }>} [options.setup]
+ * @param {() => Promise<{ cancelled?: boolean, filePath?: string | null, backupDir?: string | null, backupRetention?: number, maxBodyBytes?: number }>} [options.setup]
  *   When provided, POST /setup opens the native picker, binds the chosen note and rebinds this API instance in place.
  * @param {() => Date} [options.now]
  * @param {(size: number) => Uint8Array} [options.randomBytes]
@@ -214,17 +230,156 @@ export function createTodoApi({
   setup,
 } = {}) {
   const prefix = basePath.replace(/\/+$/, '');
-  let effectiveFile = filePath ? path.resolve(filePath) : null;
-  let effectiveBackupDir = backupDir ? path.resolve(backupDir) : null;
-  const writeOptions = (extra) => ({
-    backupDir: effectiveBackupDir ?? undefined,
-    backupRetention,
-    now: now(),
-    randomBytes,
-    ...extra,
-  });
+  // Identical Markdown bytes are not proof of note identity. Keep the file,
+  // backup directory and opaque generation together across every await.
+  const bind = (file, dir, retention, bodyLimit) => {
+    const location = file ? backupLocation(file) : null;
+    return {
+      file: location?.file ?? null,
+      noteKey: location?.noteKey ?? null,
+      backupDir: dir ? path.resolve(dir) : undefined,
+      backupRetention: retention,
+      maxBodyBytes: bodyLimit,
+      id: randomUUID(),
+    };
+  };
+  const rebindable = typeof setup === 'function';
+  let binding = bind(filePath, backupDir, backupRetention, maxBodyBytes);
+  let selecting = false;
+  let writers = 0;
+
+  function checkBinding(target, expected, selectingNew = false) {
+    // Detect a parent folder replaced by a junction after initial binding.
+    // A fresh explicit picker operation must still be allowed to recover.
+    const redirected = !selectingNew && target.file && canonicalPath(target.file) !== target.file;
+    if (target !== binding || target.id !== expected || redirected) {
+      throw new TodoError(ErrorCodes.CONFLICT, '笔记绑定已变更，请重新读取后再操作。', { reason: 'binding' });
+    }
+    if (selecting) {
+      throw new TodoError(ErrorCodes.CONFLICT, '正在选择笔记，请稍后重试。', { reason: 'selecting' });
+    }
+  }
+
+  async function writing(target, baseRevision, operation) {
+    checkBinding(target, target.id);
+    writers++;
+    try {
+      return await operation({
+        backupDir: target.backupDir, backupRetention: target.backupRetention, now: now(), randomBytes, baseRevision,
+      });
+    } finally {
+      writers--;
+    }
+  }
+
+  async function selectNote(target, req) {
+    if (!rebindable) {
+      throw new TodoError(ErrorCodes.NOT_CONFIGURED, '当前部署不支持在面板里选择笔记，请在终端运行 dsh-todo-setup。');
+    }
+    const body = await readJsonBody(req, target.maxBodyBytes);
+    checkBinding(target, body.bindingId ?? target.id, true);
+    if (writers > 0) {
+      throw new TodoError(ErrorCodes.CONFLICT, '正在保存待办，请保存结束后重试。', { reason: 'writing' });
+    }
+    selecting = true;
+    try {
+      const picked = await setup();
+      const cancelled = !picked || Boolean(picked.cancelled);
+      if (!cancelled) {
+        if (typeof picked.filePath !== 'string' || !picked.filePath.trim()) {
+          throw new TodoError(ErrorCodes.VALIDATION_ERROR, '没有选中可用的待办笔记。');
+        }
+        binding = bind(
+          picked.filePath,
+          picked.backupDir === undefined ? target.backupDir : picked.backupDir,
+          picked.backupRetention ?? target.backupRetention,
+          picked.maxBodyBytes ?? target.maxBodyBytes,
+        );
+      }
+      return {
+        ok: true, cancelled, configured: Boolean(binding.file), bindingId: binding.id,
+        noteKey: binding.noteKey,
+        noteName: binding.file ? noteNameOf(binding.file) : null,
+      };
+    } finally {
+      selecting = false;
+    }
+  }
+
+  async function changeTask(action, target, body) {
+    const baseRevision = requireBaseRevision(body);
+    // Fixed-file integrations may still send just baseRevision. A Host that
+    // can rebind must fail closed on old clients, even after a Host restart.
+    const guarded = rebindable || Object.hasOwn(body, 'bindingId');
+    checkBinding(target, guarded ? body.bindingId : target.id);
+    return writing(target, baseRevision, async (options) => {
+      const file = target.file;
+      if (action === '/create') {
+        const { baseRevision: _base, bindingId: _binding, ...input } = body;
+        return mutationPayload(await addTodoFile(file, input, options), target);
+      }
+      if (action === '/update') {
+        return mutationPayload(await updateTodoFile(file, body.id, body.patch, options), target);
+      }
+      if (action === '/toggle') {
+        if (Object.hasOwn(body, 'completed')) options.completed = body.completed;
+        return mutationPayload(await toggleTodoFile(file, body.id, options), target);
+      }
+      if (action === '/delete') {
+        const result = await archiveTodoFile(file, body.id, options);
+        return mutationPayload(result, target, { undoId: result.undoId });
+      }
+      if (action === '/sync') {
+        const result = await ensureTodoIdsFile(file, options);
+        return mutationPayload(result, target, { assignments: result.assignments ?? [] });
+      }
+      if (action === '/undo') {
+        if (guarded && (typeof body.undoId !== 'string' || !body.undoId)) {
+          throw new TodoError(ErrorCodes.CONFLICT, '缺少原归档的撤销标识，已停止撤销。');
+        }
+        const undone = await undoTodoFile(file, { ...options, undoId: body.undoId });
+        const snapshot = await readTodoFile(file);
+        return {
+          ok: true, changed: undone.changed, task: null, undoneFrom: undone.undoneFrom,
+          ...snapshotPayload(snapshot, target),
+        };
+      }
+      throw new RequestProblem(404, ErrorCodes.NOT_FOUND, '未知的待办接口。');
+    });
+  }
+
+  async function listForBinding(target) {
+    checkBinding(target, target.id);
+    try {
+      let snapshot = await readTodoFile(target.file);
+      if (autoAssignIds && snapshot.issues.some((issue) => !issue.protected)) {
+        try {
+          await writing(target, snapshot.revision, (opts) => ensureTodoIdsFile(target.file, opts));
+        } catch (error) {
+          // An external edit wins; return its fresh state and retry next poll.
+          if (!isTodoError(error) || error.code !== ErrorCodes.CONFLICT || error.details?.reason) throw error;
+        }
+        snapshot = await readTodoFile(target.file);
+      }
+      checkBinding(target, target.id);
+      return { ok: true, ...snapshotPayload(snapshot, target) };
+    } catch (error) {
+      checkBinding(target, target.id);
+      if (!isTodoError(error)) throw error;
+      // A different window may already have selected a new note. Give the
+      // client enough information to retire old rows even on a failed read.
+      throw new TodoError(error.code, responseMessage(error), {
+        ...safeDetails(error.details),
+        bindingId: target.id,
+        noteName: noteNameOf(target.file),
+        noteKey: target.noteKey,
+      }, error);
+    }
+  }
 
   async function dispatch(action, method, req) {
+    const target = binding;
+    const effectiveFile = target.file;
     const unconfigured = () => {
       throw new TodoError(
         ErrorCodes.NOT_CONFIGURED,
@@ -234,7 +389,7 @@ export function createTodoApi({
 
     if (action === '/health') {
       if (method !== 'GET') return { status: 405, body: null, allow: 'GET' };
-      const base = { ok: true, name: PACKAGE_NAME, version: VERSION };
+      const base = { ok: true, name: PACKAGE_NAME, version: VERSION, bindingId: target.id, noteKey: target.noteKey };
       if (!effectiveFile) return { status: 200, body: { ...base, configured: false } };
       try {
         const snapshot = await readTodoFile(effectiveFile);
@@ -273,7 +428,7 @@ export function createTodoApi({
             exists: true,
             healthy: false,
             noteName: noteNameOf(effectiveFile),
-            error: { code: todo.code, message: todo.message },
+            error: { code: todo.code, message: responseMessage(todo) },
           },
         };
       }
@@ -281,34 +436,22 @@ export function createTodoApi({
 
     if (action === '/setup') {
       if (method !== 'POST') return { status: 405, body: null, allow: 'POST' };
-      if (typeof setup !== 'function') {
-        throw new TodoError(ErrorCodes.NOT_CONFIGURED, '当前部署不支持在面板里选择笔记，请在终端运行 dsh-todo-setup。');
-      }
-      const picked = await setup();
-      if (!picked || picked.cancelled) {
-        return {
-          status: 200,
-          body: {
-            ok: true,
-            cancelled: true,
-            configured: Boolean(effectiveFile),
-            noteName: effectiveFile ? noteNameOf(effectiveFile) : null,
-          },
-        };
-      }
-      if (typeof picked.filePath === 'string' && picked.filePath.length > 0) {
-        effectiveFile = path.resolve(picked.filePath);
-        effectiveBackupDir = typeof picked.backupDir === 'string' && picked.backupDir.length > 0
-          ? path.resolve(picked.backupDir)
-          : null;
-      }
+      return { status: 200, body: await selectNote(target, req) };
+    }
+
+    if (action === '/backups') {
+      if (method !== 'GET') return { status: 405, body: null, allow: 'GET' };
+      if (!effectiveFile) unconfigured();
+      checkBinding(target, target.id);
+      // Unlike /list this endpoint does not trigger automatic ID assignment.
+      const meta = await inspectTodoBackups(effectiveFile, target);
+      checkBinding(target, target.id);
+      const { revision, storage, retention, count, legacyCount, latestAt, status } = meta;
       return {
         status: 200,
         body: {
-          ok: true,
-          cancelled: false,
-          configured: Boolean(effectiveFile),
-          noteName: effectiveFile ? noteNameOf(effectiveFile) : null,
+          ok: true, bindingId: target.id, noteKey: target.noteKey, revision,
+          backups: { storage, retention, count, legacyCount, latestAt, status },
         },
       };
     }
@@ -316,82 +459,15 @@ export function createTodoApi({
     if (action === '/list') {
       if (method !== 'GET') return { status: 405, body: null, allow: 'GET' };
       if (!effectiveFile) unconfigured();
-      let snapshot = await readTodoFile(effectiveFile);
-      if (autoAssignIds && snapshot.issues.length > 0) {
-        try {
-          await ensureTodoIdsFile(effectiveFile, writeOptions({ baseRevision: snapshot.revision }));
-        } catch (error) {
-          // A concurrent Obsidian edit wins; return its fresh state and retry on the next poll.
-          if (!(isTodoError(error) && error.code === ErrorCodes.CONFLICT)) throw error;
-        }
-        snapshot = await readTodoFile(effectiveFile);
-      }
-      return { status: 200, body: { ok: true, ...snapshotPayload(snapshot, effectiveFile) } };
+      return { status: 200, body: await listForBinding(target) };
     }
 
     const postActions = new Set(['/create', '/update', '/toggle', '/delete', '/undo', '/sync']);
     if (postActions.has(action)) {
       if (method !== 'POST') return { status: 405, body: null, allow: 'POST' };
       if (!effectiveFile) unconfigured();
-      const body = await readJsonBody(req, maxBodyBytes);
-      const baseRevision = requireBaseRevision(body);
-
-      if (action === '/create') {
-        const { baseRevision: _base, ...input } = body;
-        const result = await addTodoFile(
-          effectiveFile,
-          input,
-          writeOptions({ baseRevision }),
-        );
-        return { status: 200, body: mutationPayload(result, effectiveFile) };
-      }
-      if (action === '/update') {
-        const result = await updateTodoFile(
-          effectiveFile,
-          body.id,
-          body.patch,
-          writeOptions({ baseRevision }),
-        );
-        return { status: 200, body: mutationPayload(result, effectiveFile) };
-      }
-      if (action === '/toggle') {
-        const options = writeOptions({ baseRevision });
-        if (Object.hasOwn(body, 'completed')) options.completed = body.completed;
-        const result = await toggleTodoFile(effectiveFile, body.id, options);
-        return { status: 200, body: mutationPayload(result, effectiveFile) };
-      }
-      if (action === '/delete') {
-        const result = await archiveTodoFile(
-          effectiveFile,
-          body.id,
-          writeOptions({ baseRevision }),
-        );
-        return { status: 200, body: mutationPayload(result, effectiveFile) };
-      }
-      if (action === '/sync') {
-        const result = await ensureTodoIdsFile(effectiveFile, writeOptions({ baseRevision }));
-        return {
-          status: 200,
-          body: mutationPayload(result, effectiveFile, { assignments: result.assignments ?? [] }),
-        };
-      }
-      if (action === '/undo') {
-        const undone = await undoTodoFile(
-          effectiveFile,
-          writeOptions({ baseRevision }),
-        );
-        const snapshot = await readTodoFile(effectiveFile);
-        return {
-          status: 200,
-          body: {
-            ok: true,
-            changed: undone.changed,
-            task: null,
-            undoneFrom: undone.undoneFrom,
-            ...snapshotPayload(snapshot, effectiveFile),
-          },
-        };
-      }
+      const body = await readJsonBody(req, target.maxBodyBytes);
+      return { status: 200, body: await changeTask(action, target, body) };
     }
 
     return { status: 404, body: { ok: false, error: { code: ErrorCodes.NOT_FOUND, message: '未知的待办接口。' } } };
@@ -409,7 +485,7 @@ export function createTodoApi({
         sendJson(res, 404, { ok: false, error: { code: ErrorCodes.NOT_FOUND, message: '未知的待办接口。' } });
         return;
       }
-      if (!['/health', '/list', '/setup', '/create', '/update', '/toggle', '/delete', '/undo', '/sync'].includes(action)) {
+      if (!['/health', '/list', '/backups', '/setup', '/create', '/update', '/toggle', '/delete', '/undo', '/sync'].includes(action)) {
         sendJson(res, 404, { ok: false, error: { code: ErrorCodes.NOT_FOUND, message: '未知的待办接口。' } });
         return;
       }
@@ -433,7 +509,7 @@ export function createTodoApi({
         const status = ERROR_STATUS[error.code] ?? 500;
         sendJson(res, status, {
           ok: false,
-          error: { code: error.code, message: error.message, details: safeDetails(error.details) },
+          error: { code: error.code, message: responseMessage(error), details: safeDetails(error.details) },
         });
         return;
       }

@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ErrorCodes, TodoError, toTodoError } from './core/errors.js';
-import { atomicWriteFile } from './core/store.js';
+import { ErrorCodes, TodoError } from './core/errors.js';
+import { acquireLock, atomicWriteFile, hashBytes } from './core/store.js';
 
 /**
  * Per-user (not per-package, not committed) configuration file. Keeping the
@@ -17,37 +17,61 @@ export function resolveUserConfigPath(env = process.env) {
   return path.resolve(raw);
 }
 
-/** Read the optional per-user JSON config. Missing file means "no overrides". */
-export function readUserConfig(env = process.env) {
+/** Capture the original bytes before the user spends time in a picker. */
+export function readConfigState(env = process.env) {
   const file = resolveUserConfigPath(env);
-  let text;
+  let bytes;
   try {
-    text = fs.readFileSync(file, 'utf8');
+    bytes = fs.readFileSync(file);
   } catch (error) {
-    if (error?.code === 'ENOENT') return {};
-    throw toTodoError(error);
+    if (error?.code === 'ENOENT') return { file, config: {}, revision: null };
+    throw new TodoError(ErrorCodes.IO_ERROR, '无法读取待办用户配置。', {}, error);
   }
-  let parsed;
+  let config;
   try {
-    parsed = JSON.parse(text.replace(/^\uFEFF/, ''));
+    config = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   } catch {
-    throw new TodoError(ErrorCodes.VALIDATION_ERROR, `用户配置文件不是合法 JSON：${file}`);
+    throw new TodoError(ErrorCodes.VALIDATION_ERROR, '用户配置文件不是合法的 UTF-8 JSON。');
   }
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new TodoError(ErrorCodes.VALIDATION_ERROR, `用户配置文件必须是 JSON 对象：${file}`);
+  if (config === null || typeof config !== 'object' || Array.isArray(config)) {
+    throw new TodoError(ErrorCodes.VALIDATION_ERROR, '用户配置文件必须是 JSON 对象。');
   }
-  return parsed;
+  return { file, config, revision: hashBytes(bytes) };
 }
 
-/** Atomically write the per-user JSON config (UTF-8, no BOM). */
-export async function writeUserConfig(config, env = process.env) {
+export function readUserConfig(env = process.env) {
+  return readConfigState(env).config;
+}
+
+/**
+ * Serialize the short commit, not the lifetime of the native picker. If the
+ * initial snapshot is stale, refuse before creating a note or replacing JSON.
+ */
+export async function writeUserConfig(config, env = process.env, { expectedRevision, prepare } = {}) {
   if (config === null || typeof config !== 'object' || Array.isArray(config)) {
     throw new TodoError(ErrorCodes.VALIDATION_ERROR, '用户配置必须是对象。');
   }
   const file = resolveUserConfigPath(env);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  await atomicWriteFile(file, `${JSON.stringify(config, null, 2)}\n`);
-  return file;
+  const raw = `${JSON.stringify(config, null, 2)}\n`;
+  const { release, assertOwned } = await acquireLock(path.dirname(file), { lockName: `.${path.basename(file)}.lock` });
+  try {
+    if (expectedRevision !== undefined && readConfigState(env).revision !== expectedRevision) {
+      throw new TodoError(ErrorCodes.CONFLICT, '选择期间配置已在别处更改，原配置未覆盖。请重新选择。', {
+        reason: 'configuration',
+      });
+    }
+    // Stage the new JSON before creating a requested note. If even writing
+    // the config temp fails, --init must not have touched the new target.
+    await atomicWriteFile(file, raw, {
+      expectedRevision,
+      mode: 0o600,
+      hooks: { beforeRename: prepare },
+      verify: assertOwned,
+    });
+    return file;
+  } finally {
+    await release().catch(() => {});
+  }
 }
 
 /**

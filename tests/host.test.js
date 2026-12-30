@@ -10,15 +10,12 @@ import * as rootExports from '../src/index.js';
 import { resolveTodoConfig } from '../src/config.js';
 import { writeUserConfig } from '../src/user-config.js';
 import { ErrorCodes, TodoError, hashBytes, initTodoFile, readTodoFile } from '../src/index.js';
-import { cleanupDir, makeTempDir } from './helpers.js';
+import { cleanupDir, listenLoopback, makeTempDir } from './helpers.js';
 
 async function startApi(t, options) {
   const handler = createTodoApi(options);
   const server = http.createServer(handler);
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
+  await listenLoopback(server);
   t.after(async () => {
     server.closeAllConnections?.();
     await new Promise((resolve) => server.close(resolve));
@@ -57,10 +54,7 @@ async function hostHealthWith(bundleConfig) {
   let route;
   applyHost({ webServer: { register(value) { route = value; return () => {}; } }, effect(fn) { fn(); } }, bundleConfig);
   const server = http.createServer(route.handler);
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
+  await listenLoopback(server);
   try {
     const response = await fetch(`http://127.0.0.1:${server.address().port}${ROUTE_PREFIX}/health`);
     return { status: response.status, health: await response.json() };
@@ -175,7 +169,7 @@ test('DSH host entry registers one required auth prefix route with WebServer', a
   assert.equal(typeof route.handler, 'function');
   // The registered handler is the real API: exercise health through it.
   const server = http.createServer(route.handler);
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await listenLoopback(server);
   t.after(async () => {
     server.closeAllConnections?.();
     await new Promise((resolve) => server.close(resolve));
@@ -213,7 +207,7 @@ test('DSH host entry stays loaded when unconfigured and reports NOT_CONFIGURED',
   );
   assert.ok(route);
   const server = http.createServer(route.handler);
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await listenLoopback(server);
   t.after(async () => {
     server.closeAllConnections?.();
     await new Promise((resolve) => server.close(resolve));
@@ -573,4 +567,443 @@ test('POST /setup: cancellation is a no-op, a successful pick rebinds the live A
   const unsupported = await plain.call('/setup', { method: 'POST', body: {} });
   assert.equal(unsupported.status, 503);
   assert.equal(unsupported.json.error.code, ErrorCodes.NOT_CONFIGURED);
+});
+
+const M1_ID = 'td-20260101-aaaaaa';
+const M1_NOTE = `# 夹具\n\n- [ ] 甲 ^${M1_ID}\n  初始详情\n`;
+
+async function m1Api(t, options = {}) {
+  const dir = await withTemp(t, 'dsh-todo-m1-');
+  const a = path.join(dir, 'A.md');
+  const b = path.join(dir, 'B.md');
+  await Promise.all([a, b].map((f) => fs.writeFile(f, M1_NOTE)));
+  const { call } = await startApi(t, {
+    filePath: a,
+    now: () => new Date(2026, 0, 15),
+    setup: async () => ({ filePath: b }),
+    ...options,
+  });
+  const list = async () => (await call('/list')).json;
+  const post = (action, body) => call('/' + action, { method: 'POST', body });
+  return { a, b, list, post };
+}
+
+function fromSnapshot(snapshot) {
+  return { baseRevision: snapshot.revision, bindingId: snapshot.bindingId };
+}
+
+test('M1 X1: an old archive button cannot undo a later CLI add even with its new revision', async (t) => {
+  const { a, list, post } = await m1Api(t);
+  const archived = (await post('delete', { ...fromSnapshot(await list()), id: M1_ID })).json;
+  assert.equal(archived.archivedCount, 1);
+  await rootExports.addTodoFile(a, { title: '保留这条新增' });
+  const before = await fs.readFile(a);
+  const latest = await list();
+  const stale = await post('undo', { ...fromSnapshot(latest), undoId: archived.undoId });
+  assert.equal(stale.status, 409);
+  assert.deepEqual(await fs.readFile(a), before);
+  assert.equal((await list()).tasks[0].title, '保留这条新增');
+  assert.equal((await list()).archivedCount, 1);
+});
+
+test('M1 X1: fresh undo succeeds once; an identical second archive has a different receipt', async (t) => {
+  const { a, list, post } = await m1Api(t);
+  const remove = async () => (await post('delete', { ...fromSnapshot(await list()), id: M1_ID })).json;
+  const first = await remove();
+  const revert = (s) => post('undo', { ...fromSnapshot(s), undoId: s.undoId });
+  assert.equal((await revert(first)).status, 200);
+  assert.equal(await fs.readFile(a, 'utf8'), M1_NOTE);
+  const second = await remove();
+  assert.equal(first.revision, second.revision);
+  assert.equal((await revert(first)).status, 409);
+  assert.equal(typeof second.undoId, 'string');
+  assert.notEqual(first.undoId, second.undoId);
+  assert.equal((await post('undo', fromSnapshot(second))).status, 409);
+  assert.equal((await list()).archivedCount, 1);
+  assert.equal((await revert(second)).status, 200);
+  assert.equal(await fs.readFile(a, 'utf8'), M1_NOTE);
+});
+
+test('M1 X1: zero retention makes undo unavailable, not a phantom action', async (t) => {
+  const { list, post } = await m1Api(t, { backupRetention: 0 });
+  const removed = await post('delete', { ...fromSnapshot(await list()), id: M1_ID });
+  assert.equal(removed.status, 200);
+  assert.equal(removed.json.undoId, null);
+  assert.equal((await list()).archivedCount, 1);
+});
+
+test('M1 H14: rejected details leave list, subsequent update and undo working', async (t) => {
+  const { a, list, post } = await m1Api(t);
+  const initial = await list();
+  const bad = await post('update', {
+    ...fromSnapshot(initial), id: M1_ID, patch: { detail: '一行\n<!-- dsh-todo:archive:start -->' },
+  });
+  assert.equal(await fs.readFile(a, 'utf8'), M1_NOTE);
+  assert.equal(bad.status, 400);
+  assert.equal(bad.json.error.code, ErrorCodes.VALIDATION_ERROR);
+  assert.equal((await list()).revision, initial.revision);
+  const updated = await post('update', { ...fromSnapshot(initial), id: M1_ID, patch: { title: '可继续写' } });
+  assert.equal(updated.status, 200);
+  const del = (await post('delete', { ...fromSnapshot(updated.json), id: M1_ID })).json;
+  const undo = await post('undo', { ...fromSnapshot(del), undoId: del.undoId });
+  assert.equal(undo.status, 200);
+  assert.equal(undo.json.tasks[0].title, '可继续写');
+});
+
+test('M1 X6: equal bytes never authorize stale writes across note bindings', async (t) => {
+  const { a, b, list, post } = await m1Api(t);
+  const first = await list();
+  assert.equal((await post('setup', {})).status, 200);
+  const second = await list();
+  assert.equal(first.revision, second.revision);
+  for (const action of ['toggle', 'create', 'update', 'delete', 'sync', 'undo']) {
+    const input = {
+      toggle: { id: M1_ID }, create: { title: '属于甲' }, update: { id: M1_ID, patch: { title: '属于甲' } },
+      delete: { id: M1_ID }, sync: {}, undo: {},
+    }[action];
+    const stale = await post(action, { ...fromSnapshot(first), ...input });
+    assert.equal(stale.status, 409, action);
+    assert.equal(stale.json.error.code, ErrorCodes.CONFLICT);
+    assert.equal(stale.json.error.details.reason, 'binding');
+  }
+  assert.equal((await post('create', { baseRevision: second.revision, title: '旧客户端' })).status, 409);
+  assert.notEqual(first.bindingId, second.bindingId);
+  assert.equal(typeof second.bindingId, 'string');
+  assert.equal(JSON.stringify(second).includes(path.dirname(b)), false);
+  assert.equal(await fs.readFile(b, 'utf8'), M1_NOTE);
+  assert.equal((await post('create', { ...fromSnapshot(second), title: '写入乙' })).status, 200);
+  assert.match(await fs.readFile(b, 'utf8'), /写入乙/);
+  assert.equal(await fs.readFile(a, 'utf8'), M1_NOTE);
+});
+
+test('M1: cancel keeps the binding; another picker or write cannot race a pending selection', async (t) => {
+  let started;
+  let release;
+  const entered = new Promise((resolve) => { started = resolve; });
+  const wait = new Promise((resolve) => { release = resolve; });
+  let calls = 0;
+  const { a, list, post } = await m1Api(t, {
+    setup: async () => {
+      if (++calls === 1) {
+        started();
+        await wait;
+      }
+      return { cancelled: true };
+    },
+  });
+  const initial = await list();
+  const picking = post('setup', {});
+  await entered;
+  let change;
+  let other;
+  try {
+    change = await post('toggle', { ...fromSnapshot(initial), id: M1_ID });
+    other = await post('setup', {});
+  } finally {
+    release();
+    await picking;
+  }
+  assert.equal(change.status, 409);
+  assert.equal(other.status, 409);
+  assert.equal(calls, 1);
+  assert.equal(await fs.readFile(a, 'utf8'), M1_NOTE);
+  assert.equal((await list()).bindingId, initial.bindingId);
+  assert.equal((await post('toggle', { ...fromSnapshot(initial), id: M1_ID })).status, 200);
+});
+
+test('M1: a half-read POST cannot be redirected by setup, even when the two files match', async (t) => {
+  const dir = await withTemp(t, 'dsh-todo-slow-post-');
+  const a = path.join(dir, 'a.md');
+  const b = path.join(dir, 'b.md');
+  await Promise.all([a, b].map((f) => fs.writeFile(f, M1_NOTE)));
+  const { call, handler } = await startApi(t, { filePath: a, setup: async () => ({ filePath: b }) });
+  const snapshot = (await call('/list')).json;
+  let start;
+  let resume;
+  const reading = new Promise((resolve) => { start = resolve; });
+  const paused = new Promise((resolve) => { resume = resolve; });
+  const req = {
+    method: 'POST', url: ROUTE_PREFIX + '/toggle', headers: { 'content-type': 'application/json' },
+    async *[Symbol.asyncIterator]() {
+      start();
+      await paused;
+      yield Buffer.from(JSON.stringify({ ...fromSnapshot(snapshot), id: M1_ID }));
+    },
+  };
+  const res = { writeHead(status) { this.status = status; }, end() {} };
+  const pending = handler(req, res);
+  await reading;
+  try {
+    const switched = await call('/setup', { method: 'POST', body: {} });
+    assert.equal(switched.status, 200);
+  } finally {
+    resume();
+    await pending;
+  }
+  assert.equal(res.status, 409);
+  assert.equal(await fs.readFile(a, 'utf8'), M1_NOTE);
+  assert.equal(await fs.readFile(b, 'utf8'), M1_NOTE);
+});
+
+test('M1: a cancelled picker does not invalidate a valid archive undo', async (t) => {
+  const { a, list, post } = await m1Api(t, { setup: async () => ({ cancelled: true }) });
+  const removed = (await post('delete', { ...fromSnapshot(await list()), id: M1_ID })).json;
+  assert.equal((await post('setup', {})).json.cancelled, true);
+  assert.equal((await list()).bindingId, removed.bindingId);
+  assert.equal((await post('undo', { ...fromSnapshot(removed), undoId: removed.undoId })).status, 200);
+  assert.equal(await fs.readFile(a, 'utf8'), M1_NOTE);
+});
+
+test('M1: navigating A → B → A still rejects old handles, including identical content', async (t) => {
+  const dir = await withTemp(t, 'dsh-todo-aba-');
+  const a = path.join(dir, 'A.md');
+  const b = path.join(dir, 'B.md');
+  await Promise.all([a, b].map((f) => fs.writeFile(f, M1_NOTE)));
+  const choices = [b, a];
+  const { call } = await startApi(t, { filePath: a, setup: async () => ({ filePath: choices.shift() }) });
+  const first = (await call('/list')).json;
+  for (let i = 0; i < 2; i++) assert.equal((await call('/setup', { method: 'POST', body: {} })).status, 200);
+  const now = (await call('/list')).json;
+  assert.equal(now.revision, first.revision);
+  const stale = await call('/update', { method: 'POST', body: {
+    ...fromSnapshot(first), id: M1_ID, patch: { title: '过期待办' },
+  } });
+  assert.equal(stale.status, 409);
+  assert.equal(await fs.readFile(a, 'utf8'), M1_NOTE);
+  assert.notEqual(now.bindingId, first.bindingId);
+});
+
+test('M1: binding generation is local to the handler and must not survive Host recreation', async (t) => {
+  const { a, list } = await m1Api(t);
+  const snapshot = await list();
+  const { call } = await startApi(t, { filePath: a, setup: async () => ({ cancelled: true }) });
+  const response = await call('/delete', { method: 'POST', body: { ...fromSnapshot(snapshot), id: M1_ID } });
+  assert.equal(response.status, 409);
+  assert.equal(response.json.error.details.reason, 'binding');
+  assert.equal(await fs.readFile(a, 'utf8'), M1_NOTE);
+});
+
+test('M1: malformed setup requests cannot start a picker or replace the current handle', async (t) => {
+  let calls = 0;
+  const { call } = await startApi(t, { setup: async () => { calls++; return { cancelled: true }; } });
+  const invalid = await call('/setup', { method: 'POST', raw: '{' });
+  const plain = await call('/setup', { method: 'POST', raw: '{}', headers: { 'content-type': 'text/plain' } });
+  const stale = await call('/setup', { method: 'POST', body: { bindingId: 'obsolete' } });
+  assert.deepEqual([invalid.status, plain.status, stale.status], [400, 415, 409]);
+  assert.equal(calls, 0);
+});
+
+test('M2: a stable, non-path key distinguishes same-name notes without replacing the binding generation', async (t) => {
+  const dir = await withTemp(t, 'm2-same-name-');
+  const a = path.join(dir, 'a', '清单.md');
+  const b = path.join(dir, 'b', '清单.md');
+  for (const f of [a, b]) {
+    await fs.mkdir(path.dirname(f));
+    await fs.writeFile(f, M1_NOTE);
+  }
+  const queue = [{ cancelled: true }, { filePath: b }, { filePath: a }];
+  const { call } = await startApi(t, { filePath: a, setup: async () => queue.shift() });
+  const first = (await call('/list')).json;
+  const pick = async () => (await call('/setup', { method: 'POST', body: {} })).json;
+  const cancelled = await pick();
+  const second = await pick();
+  const after = (await call('/list')).json;
+  assert.equal(after.noteName, first.noteName);
+  assert.equal(after.revision, first.revision);
+  assert.notEqual(after.noteKey, first.noteKey);
+  assert.match(first.noteKey, /^[a-f0-9]{10}$/);
+  assert.equal(cancelled.noteKey, first.noteKey);
+  assert.equal(cancelled.bindingId, first.bindingId);
+  assert.equal(second.noteKey, after.noteKey);
+  const back = await pick();
+  assert.equal(back.noteKey, first.noteKey);
+  assert.notEqual(back.bindingId, first.bindingId);
+  const restarted = await startApi(t, { filePath: a });
+  const cold = (await restarted.call('/health')).json;
+  assert.equal(cold.noteKey, first.noteKey);
+  assert.notEqual(cold.bindingId, first.bindingId);
+});
+
+test('M2: backup status is GET-only, path-free, content-free and never auto-repairs', async (t) => {
+  const dir = await withTemp(t, 'm2-status-');
+  const file = path.join(dir, '目标.md');
+  const root = path.join(dir, '自定义私有目录');
+  const raw = '- [ ] 提醒正文绝不进入备份接口\n';
+  await fs.writeFile(file, raw);
+  const { call } = await startApi(t, { filePath: file, backupDir: root, autoAssignIds: true, backupRetention: 3 });
+  const meta = await call('/backups?file=other.md');
+  assert.equal(meta.status, 200);
+  assert.equal(meta.json.backups.count, 0);
+  assert.equal(meta.json.backups.retention, 3);
+  assert.equal(meta.json.backups.storage, 'custom');
+  assert.equal(meta.json.backups.status, 'empty');
+  assert.equal(meta.json.revision, hashBytes(raw));
+  assert.equal(meta.headers.get('cache-control'), 'no-store');
+  assert.doesNotMatch(meta.text, /自定义私有目录|提醒正文|m2-status-|backupDirectory|backupPath|filePath|tasks/);
+  assert.equal(await fs.readFile(file, 'utf8'), raw);
+  await assert.rejects(fs.access(root), { code: 'ENOENT' });
+  assert.equal((await call('/backups', { method: 'POST', body: {} })).status, 405);
+  const { call: empty } = await startApi(t, { filePath: null });
+  assert.equal((await empty('/backups')).status, 503);
+  const list = (await call('/list')).json;
+  const repaired = (await call('/backups')).json;
+  assert.equal(repaired.backups.count, 1);
+  assert.equal(repaired.backups.status, 'ready');
+  assert.equal(repaired.bindingId, list.bindingId);
+  assert.equal(repaired.noteKey, list.noteKey);
+  assert.equal(repaired.revision, list.revision);
+});
+
+test('M2: switching updates root and retention together; cancellation preserves both', async (t) => {
+  const dir = await withTemp(t, 'm2-policy-');
+  const a = path.join(dir, 'A.md');
+  const b = path.join(dir, 'B.md');
+  const root = path.join(dir, '备份池');
+  await Promise.all([a, b].map((f) => fs.writeFile(f, M1_NOTE)));
+  const picks = [
+    { filePath: b, backupDir: root, backupRetention: 0 },
+    { cancelled: true }, { filePath: a, backupDir: null, backupRetention: 5 },
+  ];
+  const { call } = await startApi(t, { filePath: a, backupRetention: 5, setup: async () => picks.shift() });
+  const post = async (route, body = {}) => (await call(route, { method: 'POST', body })).json;
+  const fromA = (await call('/list')).json;
+  const toB = await post('/setup');
+  const removed = await post('/delete', { ...fromSnapshot((await call('/list')).json), id: M1_ID });
+  assert.equal(removed.undoId, null);
+  assert.equal(removed.noteKey, toB.noteKey);
+  assert.equal((await post('/setup')).bindingId, toB.bindingId);
+  const metaB = (await call('/backups')).json.backups;
+  assert.equal(metaB.retention, 0);
+  assert.equal(metaB.count, 0);
+  assert.equal(metaB.storage, 'custom');
+  await post('/setup');
+  const now = (await call('/backups')).json;
+  assert.equal(now.noteKey, fromA.noteKey);
+  assert.equal(now.backups.retention, 5);
+  assert.equal(now.backups.storage, 'default');
+  assert.equal(await fs.readFile(a, 'utf8'), M1_NOTE);
+});
+
+test('M2: failed picker errors never expose local paths; original binding stays operational', async (t) => {
+  const dir = await withTemp(t, 'm2-private-path-');
+  const filePath = path.join(dir, '安全.md');
+  await fs.writeFile(filePath, M1_NOTE);
+  const { call } = await startApi(t, {
+    filePath,
+    setup: async () => { throw new TodoError(ErrorCodes.IO_ERROR, '读取失败：' + filePath, { filePath }); },
+  });
+  const initial = (await call('/list')).json;
+  const error = await call('/setup', { method: 'POST', body: {} });
+  assert.equal(error.status, 500);
+  assert.doesNotMatch(error.text, /m2-private-path-/);
+  assert.equal((await call('/list')).json.bindingId, initial.bindingId);
+  assert.equal(await fs.readFile(filePath, 'utf8'), M1_NOTE);
+});
+
+test('M2: an I/O failure in the backup directory cannot expose paths or change the note', async (t) => {
+  const dir = await withTemp(t, 'm2-hidden-path-');
+  const filePath = path.join(dir, '清单.md');
+  const root = path.join(dir, '不是目录');
+  await fs.writeFile(filePath, M1_NOTE);
+  await fs.writeFile(root, '原件');
+  const { call } = await startApi(t, { filePath, backupDir: root });
+  const list = await call('/list');
+  assert.equal(list.status, 200);
+  const err = await call('/backups');
+  assert.equal(err.status, 500);
+  assert.doesNotMatch(err.text, /m2-hidden-path-|不是目录/);
+  assert.equal((await call('/list')).json.revision, list.json.revision);
+  assert.equal(await fs.readFile(root, 'utf8'), '原件');
+});
+
+test('M2: a renamed parent replaced by a junction must not redirect writes to an identical note', async (t) => {
+  const dir = await withTemp(t, 'm2-redirect-');
+  const one = path.join(dir, 'first');
+  const two = path.join(dir, 'second');
+  const original = path.join(one, '同名.md');
+  const other = path.join(two, '同名.md');
+  for (const f of [original, other]) {
+    await fs.mkdir(path.dirname(f));
+    await fs.writeFile(f, M1_NOTE);
+  }
+  const { call } = await startApi(t, { filePath: original, setup: async () => ({ filePath: other }) });
+  const before = (await call('/list')).json;
+  await fs.rename(one, one + '-old');
+  await fs.symlink(two, one, process.platform === 'win32' ? 'junction' : 'dir');
+  const update = await call('/toggle', { method: 'POST', body: { ...fromSnapshot(before), id: M1_ID } });
+  assert.equal(update.status, 409);
+  assert.equal(update.json.error.details.reason, 'binding');
+  assert.equal(await fs.readFile(other, 'utf8'), M1_NOTE);
+  assert.equal((await call('/setup', { method: 'POST', body: {} })).status, 200);
+  const now = (await call('/list')).json;
+  assert.notEqual(before.noteKey, now.noteKey);
+  assert.notEqual(before.bindingId, now.bindingId);
+});
+
+test('M2: the status route ignores requests for full history, contents or arbitrary files', async (t) => {
+  const { a, post, list } = await m1Api(t);
+  await post('update', { ...fromSnapshot(await list()), id: M1_ID, patch: { title: '隐藏标题' } });
+  const { call } = await startApi(t, { filePath: a });
+  const info = await call('/backups?history=true&file=else.md');
+  assert.equal(info.status, 200);
+  assert.equal(info.json.backups.count, 1);
+  assert.equal(info.json.backups.history, undefined);
+  assert.doesNotMatch(info.text, /隐藏标题|备份路径|\.md|td-20260101/);
+});
+
+test('M2: a missing or unreadable bound note has a safe identity, not the unbound state', async (t) => {
+  const dir = await withTemp(t, 'm2-source-status-');
+  const file = path.join(dir, '仍然绑定.md');
+  const { call } = await startApi(t, { filePath: file });
+  const health = (await call('/health')).json;
+  const missing = await call('/list');
+  assert.equal(missing.status, 404);
+  assert.equal(missing.json.error.details.noteName, '仍然绑定');
+  assert.equal(missing.json.error.details.noteKey, health.noteKey);
+  assert.equal(missing.json.error.details.bindingId, health.bindingId);
+  assert.doesNotMatch(missing.text, /m2-source-status-/);
+  await fs.writeFile(file, '格式错误\r\n');
+  const invalid = await call('/list');
+  assert.equal(invalid.status, 422);
+  assert.equal(invalid.json.error.details.noteName, '仍然绑定');
+  assert.equal(invalid.json.error.details.noteKey, health.noteKey);
+  const { call: empty } = await startApi(t, {});
+  const noBinding = await empty('/list');
+  assert.equal(noBinding.status, 503);
+  assert.equal(noBinding.json.error.details.noteName, undefined);
+});
+
+test('M3: a profile can disable all polling repairs and still explicitly request a guarded sync', async (t) => {
+  preserveEnv(t);
+  const dir = await withTemp(t, 'dot-id-preview-');
+  delete process.env.DSH_OBSIDIAN_TODO_FILE;
+  process.env.DSH_OBSIDIAN_TODO_CONFIG = path.join(dir, 'isolated.json');
+  const notePath = path.join(dir, 'preview.md');
+  const text = '- [ ] 只查看\n- [ ] 保留 ^anchor\n';
+  await fs.writeFile(notePath, text);
+  let route;
+  applyHost({
+    webServer: { register(value) { route = value; return () => {}; } },
+    effect(fn) { fn(); },
+  }, { notePath, autoAssignIds: false });
+  const server = http.createServer(route.handler);
+  await listenLoopback(server);
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise((done) => server.close(done));
+  });
+  const base = `http://127.0.0.1:${server.address().port}${ROUTE_PREFIX}`;
+  const original = await (await fetch(base + '/list')).json();
+  assert.equal(original.issues.length, 2);
+  assert.equal(await fs.readFile(notePath, 'utf8'), text);
+  assert.deepEqual(await fs.readdir(dir), ['preview.md']);
+  const sync = await fetch(base + '/sync', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(fromSnapshot(original)),
+  });
+  const after = await sync.json();
+  assert.equal(sync.status, 200);
+  assert.deepEqual(after.assignments.map((v) => v.line), [1]);
+  assert.equal(after.issues[0].protected, true);
+  assert.ok((await fs.readFile(notePath, 'utf8')).endsWith('- [ ] 保留 ^anchor\n'));
 });
